@@ -8,7 +8,12 @@ import {
   createReservation, transitionReservation, myListings, reservationsForMyListings,
   incomingReservations, setListingPaused, setListingPrice, usageProgress,
   usageElapsedSeconds, formatElapsed, usageLabel, totals, demoFrames, MY_PROVIDER, GPU_TYPES,
+  seedProviders, getProvider, isProviderVerified, verificationLabel, uptime30d,
+  rankJobOffers, bookedGpus, maxFreeGpus, availabilityTick, gpuStatusLine,
+  reservationSpanDays, reservationDates, dayFreeGpus, calendarDays, validateBookingDates,
+  createEscrowHold, releaseEscrow, refundEscrow, migrateState,
 } from '../lib.js';
+import { createStore, createMemoryAdapter } from '../store.js';
 
 const TODAY = '2026-12-04';
 let pass = 0, fail = 0;
@@ -177,6 +182,196 @@ const framesText = JSON.stringify(frames);
 check('no demo frame uses a real-looking reservation id', !/R\d{4}/.test(framesText));
 check('no demo frame mentions R0001', !framesText.includes('R0001'));
 check('third frame is explicitly an example', frames[2].lines[0][1].includes('Example') && frames[2].caption.includes('example'));
+
+// --- ComputeGrid 2.0 ---
+
+console.log('== 2.0 providers & verification ==');
+const providers = seedProviders();
+check('5 seed providers', providers.length === 5);
+check('Equinix is verified', isProviderVerified(providers.find((p) => p.name === 'Equinix')) === true);
+check('Cologix is verified', isProviderVerified(providers.find((p) => p.name === 'Cologix')) === true);
+check('eStruxture is NOT verified (no benchmark, health pending)', isProviderVerified(providers.find((p) => p.name === 'eStruxture')) === false);
+check('Flexential IS verified but degraded (verified != healthy)', (() => {
+  const f = providers.find((p) => p.name === 'Flexential');
+  return isProviderVerified(f) === true && f.healthStatus === 'degraded';
+})());
+check('pending label names the missing benchmark', verificationLabel(providers.find((p) => p.name === 'eStruxture')).includes('no benchmark'));
+check('verified label is exactly "Verified"', verificationLabel(providers.find((p) => p.name === 'Equinix')) === 'Verified');
+check('Equinix 30-day uptime averages 99.98', uptime30d(providers.find((p) => p.name === 'Equinix')) === 99.98);
+check('Flexential 30-day uptime averages 99.89 (one 2.9 dip)', uptime30d(providers.find((p) => p.name === 'Flexential')) === 99.89);
+check('uptime history has 30 days', providers.every((p) => p.uptimeHistory.length === 30));
+check('a provider with only 4 reviews is not verified', isProviderVerified({ benchmarkScore: 90, healthStatus: 'healthy', uptimeHistory: [99.9, 99.9, 99.9, 99.9, 99.9, 99.9, 99.9], reviewCount: 4 }) === false);
+check('a provider with a pending health check is not verified', isProviderVerified({ benchmarkScore: 90, healthStatus: 'pending', uptimeHistory: [99.9, 99.9, 99.9, 99.9, 99.9, 99.9, 99.9], reviewCount: 10 }) === false);
+check('getProvider finds Cologix benchmark 96', getProvider(seedState(), 'Cologix').benchmarkScore === 96);
+check('getProvider returns null for unknown', getProvider(seedState(), 'NoSuchCo') === null);
+
+console.log('== 2.0 smarter matching ==');
+const jobA = { modelSizeGb: 70, hours: 24, gpuCount: 4, budgetCents: 25000 };
+const matchA = rankJobOffers(seedListings(), jobA, TODAY);
+check('job A (70GB, 4 GPU, 24h, $250): 5 eligible offers', matchA.offers.length === 5);
+check('job A: 5 listings excluded (VRAM too small)', matchA.excluded === 5 && matchA.excludedReasons.vram === 5);
+check('job A: top offer is eStruxture A100 (cheapest fit, $148.80)', matchA.offers[0].listing.id === 'L3' && matchA.offers[0].totalCents === 14880);
+check('job A: top score is 77', matchA.offers[0].score === 77);
+check('job A: second is Cologix H100 (cheapest H100)', matchA.offers[1].listing.id === 'L2');
+check('job A: H200 last, over budget by $47.60', matchA.offers[matchA.offers.length - 1].listing.id === 'L6' && matchA.offers[matchA.offers.length - 1].overBudgetCents === 4760);
+check('job A: every offer has a reason line', matchA.offers.every((o) => o.reasons.length >= 2));
+check('job A: score parts are 0-100', matchA.offers.every((o) => Object.values(o.parts).every((v) => v >= 0 && v <= 100)));
+check('job A: over-budget reason names the amount', matchA.offers[matchA.offers.length - 1].reasons.some((r) => r.includes('$47.60')));
+const matchB = rankJobOffers(seedListings(), { modelSizeGb: 200, hours: 24, gpuCount: 1, budgetCents: 100000 }, TODAY);
+check('job B (200GB model): no listing can run it', matchB.offers.length === 0 && matchB.excluded === 10);
+const matchC = rankJobOffers(seedListings(), { modelSizeGb: 40, hours: 10, gpuCount: 8, budgetCents: 10000, gpuType: 'L40S' }, TODAY);
+check('job C (L40S only): 2 offers, top is NorthStack Markham', matchC.offers.length === 2 && matchC.offers[0].listing.id === 'L8');
+check('job C: top score is 71', matchC.offers[0].score === 71);
+const matchD = rankJobOffers(seedListings(), { modelSizeGb: 80, hours: 24, gpuCount: 4, budgetCents: 1000 }, TODAY);
+check('job D ($10 budget): offers still listed, all over budget', matchD.offers.length === 5 && matchD.offers.every((o) => o.overBudgetCents > 0));
+check('job D: top is H200 on fit/rating/uptime despite price 0', matchD.offers[0].listing.id === 'L6' && matchD.offers[0].parts.price === 0);
+check('matching is deterministic (same input, same order)', JSON.stringify(rankJobOffers(seedListings(), jobA, TODAY).offers.map((o) => o.listing.id)) === JSON.stringify(matchA.offers.map((o) => o.listing.id)));
+
+console.log('== 2.0 live availability tick ==');
+const seqRng = (vals) => { let i = 0; return () => vals[i++ % vals.length]; };
+const stT = seedState();
+check('tick moves 1 GPU on the picked listing (L1 32 -> 31)', (() => {
+  const c = availabilityTick(stT, seqRng([0.05, 0.1]));
+  return c && c.listingId === 'L1' && c.direction === -1 && stT.listings[0].available === 31;
+})());
+check('tick can move a GPU back up (L1 31 -> 32)', (() => {
+  const c = availabilityTick(stT, seqRng([0.05, 0.9]));
+  return c && c.direction === 1 && stT.listings[0].available === 32;
+})());
+check('tick records lastLiveTick', typeof stT.lastLiveTick === 'string' && stT.lastLiveTick.length > 0);
+check('tick never drops a sold-out listing below 0', (() => {
+  const s = { listings: [{ ...seedListings()[4], available: 0, total: 12, maintenance: 0 }], reservations: [], lastLiveTick: null };
+  const c = availabilityTick(s, seqRng([0.0, 0.0]));
+  return c === null && s.listings[0].available === 0;
+})());
+check('tick never exceeds the max free (total - maintenance - booked)', (() => {
+  const s = seedState();
+  createReservation(s, 'L1', 4, 24, TODAY);
+  const l1 = s.listings[0];
+  l1.available = maxFreeGpus(s, l1); // force to the ceiling: 64 - 0 - 4 = 60
+  const c = availabilityTick(s, seqRng([0.05, 0.9])); // picks L1, direction up
+  return c === null && l1.available === 60;
+})());
+check('bookedGpus counts live reservations only', (() => {
+  const s = seedState();
+  createReservation(s, 'L1', 4, 24, TODAY);
+  const r = createReservation(s, 'L1', 2, 24, TODAY).reservation;
+  transitionReservation(s, r.id, 'cancelled');
+  return bookedGpus(s, 'L1') === 4;
+})());
+check('status line for L9 shows maintenance', gpuStatusLine(seedListings()[8], seedState()) === '12 free · 2 reserved · 2 in maintenance of 16');
+check('status line for L1 shows free + reserved', gpuStatusLine(seedListings()[0], seedState()) === '32 free · 32 reserved of 64');
+
+console.log('== 2.0 booking calendar ==');
+check('a 24h booking spans 1 day', reservationSpanDays({ hours: 24 }) === 1);
+check('a 25h booking spans 2 days', reservationSpanDays({ hours: 25 }) === 2);
+check('a 48h booking spans 2 days', reservationSpanDays({ hours: 48 }) === 2);
+check('reservation dates cover the span', JSON.stringify(reservationDates({ startDate: '2026-12-04', hours: 49 })) === JSON.stringify(['2026-12-04', '2026-12-05', '2026-12-06']));
+check('calendar day free agrees with the card at seed (L1: 32)', dayFreeGpus(seedState(), seedListings()[0], '2026-12-04') === 32);
+check('calendar blocks a fully-booked day', (() => {
+  const s = seedState();
+  createReservation(s, 'L10', 4, 24, TODAY, '2026-12-06'); // L10 has 4 free
+  return dayFreeGpus(s, s.listings.find((l) => l.id === 'L10'), '2026-12-06') === 0
+    && dayFreeGpus(s, s.listings.find((l) => l.id === 'L10'), '2026-12-07') === 4;
+})());
+check('calendar frees GPUs again after the span ends', (() => {
+  const s = seedState();
+  createReservation(s, 'L2', 16, 24, TODAY, '2026-12-04');
+  return dayFreeGpus(s, s.listings.find((l) => l.id === 'L2'), '2026-12-05') === 16;
+})());
+check('calendarDays returns 14 days from the start', calendarDays(seedState(), seedListings()[0], '2026-12-04').length === 14);
+check('past start date rejected', validateBookingDates(seedState(), seedListings()[0], 1, 24, '2026-12-01', TODAY) !== null);
+check('start after window end rejected', validateBookingDates(seedState(), seedListings()[1], 1, 24, '2027-01-16', TODAY) !== null);
+check('booking past the window end rejected', validateBookingDates(seedState(), seedListings()[1], 1, 24 * 20, '2027-01-10', TODAY) !== null);
+check('booking with enough GPUs on every span day passes', validateBookingDates(seedState(), seedListings()[0], 4, 48, '2026-12-04', TODAY) === null);
+check('createReservation with a future start date stores it', (() => {
+  const s = seedState();
+  const r = createReservation(s, 'L1', 2, 24, TODAY, '2026-12-10').reservation;
+  return r && r.startDate === '2026-12-10' && r.paymentStatus === 'none';
+})());
+check('createReservation rejects a day with too few free GPUs', (() => {
+  const s = seedState();
+  createReservation(s, 'L10', 4, 24, TODAY, '2026-12-06');
+  return createReservation(s, 'L10', 1, 24, TODAY, '2026-12-06').error !== undefined;
+})());
+
+console.log('== 2.0 escrow (prepared, not connected) ==');
+check('demo mode refuses a hold with the activation pointer', (() => {
+  const s = seedState();
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  const h = createEscrowHold(s, r.id);
+  return h.error !== undefined && h.error.includes('STRIPE-ACTIVATION');
+})());
+check('escrow machine: hold -> complete -> release', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 2, 24, TODAY).reservation;
+  const hold = createEscrowHold(s, r.id);
+  if (!hold.ok || r.paymentStatus !== 'held') return false;
+  if (createEscrowHold(s, r.id).ok) return false; // no double hold
+  if (releaseEscrow(s, r.id).ok) return false; // cannot release before completion
+  transitionReservation(s, r.id, 'confirmed');
+  transitionReservation(s, r.id, 'active');
+  transitionReservation(s, r.id, 'completed');
+  const rel = releaseEscrow(s, r.id);
+  return rel.ok && r.paymentStatus === 'released' && s.escrowLedger.length === 2
+    && s.escrowLedger[1].kind === 'release' && s.escrowLedger[1].amountCents === r.totalCents;
+})());
+check('escrow machine: hold -> cancel -> refund', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L5', 1, 10, TODAY).reservation;
+  createEscrowHold(s, r.id);
+  transitionReservation(s, r.id, 'cancelled');
+  const ref = refundEscrow(s, r.id);
+  return ref.ok && r.paymentStatus === 'refunded' && s.escrowLedger[1].kind === 'refund';
+})());
+check('refund on a released hold is refused', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  createEscrowHold(s, r.id);
+  transitionReservation(s, r.id, 'confirmed');
+  transitionReservation(s, r.id, 'active');
+  transitionReservation(s, r.id, 'completed');
+  releaseEscrow(s, r.id);
+  return refundEscrow(s, r.id).error !== undefined;
+})());
+check('hold on an unknown reservation is refused', createEscrowHold(seedState(), 'R9999').error !== undefined);
+
+console.log('== 2.0 data layer & migration ==');
+check('memory store loads the seed (10 listings, 5 providers)', (() => {
+  const store = createStore(createMemoryAdapter());
+  const st = store.load();
+  return st.listings.length === 10 && st.providers.length === 5 && st.escrowLedger.length === 0;
+})());
+check('memory store round-trips a reservation', (() => {
+  const adapter = createMemoryAdapter();
+  const store = createStore(adapter);
+  const st = store.load();
+  createReservation(st, 'L2', 2, 10, TODAY);
+  store.save();
+  const store2 = createStore(adapter);
+  const st2 = store2.load();
+  return st2.reservations.length === 1 && st2.reservations[0].id === 'R0001';
+})());
+check('store reset restores the exact seed', (() => {
+  const store = createStore(createMemoryAdapter());
+  const st = store.load();
+  createReservation(st, 'L1', 4, 24, TODAY);
+  const fresh = store.reset();
+  return fresh.reservations.length === 0 && fresh.listings[0].available === 32 && fresh.providers.length === 5;
+})());
+check('v1 state migrates in place (keeps reservations, adds providers)', (() => {
+  const v1 = { listings: seedListings().map(({ maintenance, ...l }) => l), reservations: [{ id: 'R0001', listingId: 'L1', provider: 'Equinix', datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H100 80GB', gpus: 2, hours: 24, priceCents: 240, totalCents: 11520, status: 'pending', createdAt: '2026-12-04T10:00:00.000Z', startedAt: null }], seq: 2 };
+  const m = migrateState(v1);
+  return m.reservations.length === 1 && m.reservations[0].paymentStatus === 'none'
+    && m.reservations[0].startDate === '2026-12-04' && m.providers.length === 5
+    && m.listings[0].maintenance === 0 && m.paymentsConnected === false;
+})());
+check('migration never carries paymentsConnected over', migrateState({ listings: seedListings(), reservations: [], seq: 1, paymentsConnected: true }).paymentsConnected === false);
+check('migrateState(null) reseeds', migrateState(null).listings.length === 10);
+check('migrateState({}) reseeds', migrateState({}).listings.length === 10);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

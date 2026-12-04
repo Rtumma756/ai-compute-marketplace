@@ -1,0 +1,270 @@
+// ComputeGrid 2.0 — headless browser verification.
+// Run: node tests/verify-live.mjs            (local static server)
+//      BASE_URL=https://ai-compute-marketplace.vercel.app node tests/verify-live.mjs   (live)
+// Serves the repo dir over http for local runs; live https runs go through
+// the VM egress proxy via HCM's proxy-relay (same pattern as hcm-verify.js).
+// Timezone America/Toronto so seed dates read correctly.
+// Covers: v1 flows (browse/filter/book/confirm/start/complete/reset) plus
+// 2.0 (matching, verification, calendar, tick, escrow-not-connected).
+// NOT verified here and owed to the user's phone: a real finger swipe and
+// a real-phone eyeball of the new panels.
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+// playwright-core is CommonJS (same as hcm-verify.js); ESM directory
+// imports are not supported, so load it via require.
+const { chromium } = require('/home/hatch/workspace/.pwtest/node_modules/playwright-core');
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const CHROME = '/home/hatch/workspace/.pwtest/chrome-extract/opt/google/chrome/chrome';
+const RELAY = '/home/hatch/workspace/hcm/tests/proxy-relay.mjs';
+const RELAY_PORT = 3129;
+const PORT = 3133;
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE = (process.env.BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const LIVE = Boolean(process.env.BASE_URL);
+
+let passed = 0, failed = 0;
+const failures = [];
+function check(name, cond, extra = '') {
+  if (cond) { passed++; console.log(`  PASS ${name}`); }
+  else { failed++; failures.push(name); console.log(`  FAIL ${name} ${extra}`); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json' };
+function serve() {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = decodeURIComponent(req.url.split('?')[0]);
+      let file = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
+      if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+        res.writeHead(404); res.end('not found'); return;
+      }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+      fs.createReadStream(file).pipe(res);
+    });
+    try { spawnSync('fuser', ['-k', `${PORT}/tcp`], { stdio: 'ignore' }); } catch { /* ignore */ }
+    server.listen(PORT, () => resolve(server));
+  });
+}
+function waitForPort(port, tries = 20) {
+  return new Promise((resolve) => {
+    let n = 0;
+    const tick = () => {
+      const s = net.connect(port, '127.0.0.1');
+      s.on('connect', () => { s.end(); resolve(true); });
+      s.on('error', () => { if (++n >= tries) resolve(false); else setTimeout(tick, 500); });
+    };
+    tick();
+  });
+}
+async function startRelay() {
+  if (await waitForPort(RELAY_PORT, 2)) return null;
+  const proc = spawn(process.execPath, [RELAY], { stdio: 'ignore' });
+  proc.on('error', () => undefined);
+  return (await waitForPort(RELAY_PORT)) ? proc : null;
+}
+async function waitForText(page, selector, text, timeout = 12000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const t = await page.locator(selector).first().innerText().catch(() => '');
+    if (t.includes(text)) return true;
+    await sleep(400);
+  }
+  return false;
+}
+
+let server = null, browser = null, relayProc = null;
+try {
+  if (!LIVE) server = await serve();
+  const contextOpts = { timezoneId: 'America/Toronto', viewport: { width: 390, height: 844 } };
+  if (BASE.startsWith('https://')) {
+    relayProc = await startRelay();
+    if (relayProc || (await waitForPort(RELAY_PORT, 2))) contextOpts.proxy = { server: `http://127.0.0.1:${RELAY_PORT}` };
+    else console.log('WARN: proxy relay unavailable; live run may fail');
+  }
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  const ctx = await browser.newContext(contextOpts);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('pageerror: ' + String(e).slice(0, 300)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 300)); });
+
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForSelector('#listings .card', { timeout: 15000 });
+  const today = await page.evaluate(() => new Date().toISOString().slice(0, 10));
+  const dPlus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+  // ---- 1. Landing / v1 browse ----
+  check('1a stepper present (3 steps)', (await page.locator('.step').count()) === 3);
+  check('1b demo strip shows computed $216.00', await waitForText(page, '#demoScreen', '$216.00'));
+  check('1c 10 listings render', (await page.locator('#listings .card').count()) === 10);
+  check('1d results count mentions 10 listings', (await page.locator('#resultsCount').innerText()).includes('10 listings'));
+  check('1e live line labels the data simulated', (await page.locator('#liveLine').innerText()).includes('simulated demo data'));
+  check('1f footer says Stripe not connected', (await page.locator('footer').innerText()).includes('Stripe is not connected'));
+
+  // ---- 2. Smarter matching ----
+  check('2a match panel present', (await page.locator('#matchPanel').count()) === 1);
+  await page.locator('#runMatch').click();
+  await page.waitForSelector('#matchResults .match-card', { timeout: 5000 });
+  const matchCards = page.locator('#matchResults .match-card');
+  check('2b 5 ranked offers for the default job', (await matchCards.count()) === 5);
+  const top = await matchCards.first().innerText();
+  check('2c top offer is eStruxture A100 $148.80', top.includes('eStruxture') && top.includes('$148.80'));
+  check('2d top score is 77/100', top.includes('77/100'));
+  check('2e score parts shown (price/fit/rating/speed/uptime)', ['price', 'fit', 'rating', 'speed', 'uptime'].every((k) => top.includes(k)));
+  check('2f excluded line names VRAM', (await page.locator('#matchResults').innerText()).includes('VRAM too small'));
+  check('2g over-budget H200 flagged with $47.60', (await page.locator('#matchResults').innerText()).includes('Over budget by $47.60'));
+  // Reserve from the top match prefills the sheet.
+  await matchCards.first().locator('[data-match-reserve]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  const sheetText = await page.locator('#sheetBody').innerText();
+  check('2h match Reserve prefills 4 GPUs x 24h', sheetText.includes('4') && sheetText.includes('24h') && sheetText.includes('$148.80'));
+  await page.locator('#sheetClose').click();
+
+  // ---- 3. Verification badges + panel ----
+  const cardsText = await page.locator('#listings').innerText();
+  check('3a cards show Verified badges', cardsText.includes('✓ Verified'));
+  check('3b cards show Verification pending (eStruxture)', cardsText.includes('Verification pending'));
+  check('3c cards show health + benchmark', cardsText.includes('Healthy') && cardsText.includes('Bench 98'));
+  await page.locator('#listings .card[data-id="L1"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  const sheet2 = await page.locator('#sheetBody').innerText();
+  check('3d sheet verification panel: benchmark 98/100', sheet2.includes('98/100'));
+  check('3e sheet verification panel: health + 30-day uptime', sheet2.includes('Healthy') && sheet2.includes('30 days'));
+  check('3f sheet shows a review', sheet2.includes('Priya N.'));
+  check('3g sheet escrow note says not connected', sheet2.includes('Payment — not connected'));
+  await page.locator('#sheetClose').click();
+
+  // ---- 4. Calendar + future booking on L10 (4 free) ----
+  const target = dPlus(2);
+  await page.locator('#listings .card[data-id="L10"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  check('4a calendar renders 14 days', (await page.locator('.cal-day').count()) === 14);
+  await page.locator(`.cal-day[data-date="${target}"]`).click();
+  // Set GPUs to 4 (all free on L10).
+  for (let i = 0; i < 3; i++) await page.locator('#gpuPlus').click();
+  const total4 = await page.locator('.total-box b').innerText();
+  check('4b 4 GPUs x 24h on L10 totals $225.60', total4.includes('$225.60'));
+  await page.locator('#confirmReserve').click();
+  await page.waitForSelector('#bookingsView:not([style*="none"])', { timeout: 5000 }).catch(() => {});
+  const bookingsText = await page.locator('#bookingsList').innerText();
+  check('4c reservation appears in My bookings', bookingsText.includes('R0001') && bookingsText.includes('NorthStack'));
+  // Reopen L10: that day is now blocked (0 free).
+  await page.locator('.tab[data-tab="find"]').click();
+  await page.locator('#listings .card[data-id="L10"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  const dayCell = page.locator(`.cal-day[data-date="${target}"]`);
+  check('4d booked day shows 0 free and is blocked', (await dayCell.innerText()).includes('0') && (await dayCell.isDisabled()));
+  await page.locator('#sheetClose').click();
+
+  // ---- 5. Provider tab: verification + escrow ----
+  await page.locator('.tab[data-tab="provider"]').click();
+  const provText = await page.locator('#providerView').innerText();
+  check('5a provider verification lists all 5 providers', ['Equinix', 'Cologix', 'eStruxture', 'Flexential', 'NorthStack Compute'].every((n) => provText.includes(n)));
+  check('5b eStruxture labelled pending in provider tab', provText.includes('Pending') && provText.includes('no benchmark'));
+  check('5c escrow section says payments not connected', provText.includes('Payments are not connected'));
+  check('5d incoming reservations show the L10 booking', provText.includes('R0001'));
+
+  // ---- 6. Full lifecycle: confirm -> start -> complete (releases GPUs) ----
+  // NOTE: the status pill renders uppercase (text-transform), so innerText
+  // reads CONFIRMED / ACTIVE / COMPLETED — compare case-insensitively.
+  await page.locator('[data-confirm="R0001"]').click();
+  await sleep(300);
+  check('6a provider confirms R0001', (await page.locator('#providerView').innerText()).toLowerCase().includes('confirmed'));
+  await page.locator('[data-start="R0001"]').click();
+  await sleep(300);
+  check('6b provider starts R0001', (await page.locator('#providerView').innerText()).toLowerCase().includes('active'));
+  await page.locator('[data-complete="R0001"]').click();
+  await sleep(300);
+  const afterComplete = await page.locator('#providerView').innerText();
+  check('6c provider completes R0001', afterComplete.toLowerCase().includes('completed'));
+  await page.locator('.tab[data-tab="find"]').click();
+  const l10After = await page.locator('#listings .card[data-id="L10"]').innerText();
+  check('6d L10 stays 0 of 8 free after completion (capacity was used, not released)', l10After.includes('0 of 8 free'));
+  // Cancel path: a cancelled booking releases its GPUs (v1 proven-good).
+  await page.locator('#listings .card[data-id="L5"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  await page.locator('#confirmReserve').click();
+  await sleep(400);
+  await page.locator('.tab[data-tab="find"]').click();
+  const l5AfterBook = await page.locator('#listings .card[data-id="L5"]').innerText();
+  check('6e booking 1 GPU drops L5 to 7 of 12 free', l5AfterBook.includes('7 of 12 free'));
+  await page.locator('.tab[data-tab="bookings"]').click();
+  await page.locator('[data-cancel]').first().click();
+  await sleep(400);
+  await page.locator('.tab[data-tab="find"]').click();
+  const l5AfterCancel = await page.locator('#listings .card[data-id="L5"]').innerText();
+  check('6f cancelling releases the GPU back (L5 8 of 12 free)', l5AfterCancel.includes('8 of 12 free'));
+
+  // ---- 7. Live tick: wait for the 30s tick, state must record it ----
+  // Poll up to ~70s: a tick that cannot move (sold-out listing picked,
+  // or ceiling reached) records nothing, so the first tick is not guaranteed.
+  let ticked = null;
+  for (let i = 0; i < 14 && !ticked; i++) {
+    await sleep(5000);
+    ticked = await page.evaluate(() => {
+      try { return JSON.parse(localStorage.getItem('acm_state_v1') || '{}').lastLiveTick || null; } catch { return null; }
+    });
+  }
+  check('7a 30s tick ran (lastLiveTick set)', typeof ticked === 'string' && ticked.length > 0);
+  check('7b live line still labels the data simulated after the tick', (await page.locator('#liveLine').innerText()).includes('simulated demo data'));
+
+  // ---- 8. Swipe (real CDP touch swipe — the stepper is touch-only) + 390px overflow ----
+  // NOTE: mouse drag does NOT swipe here (v1 touch handlers, unlike the
+  // unified Pointer Events in CRM/HCM). That is a known gap, recorded in
+  // QUALITY-BAR.md as a PHONE item, not a failure of this check.
+  async function touchSwipe(pg, x0, y0, x1, y1) {
+    const cdp = await pg.context().newCDPSession(pg);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0, id: 1 }] });
+    for (let i = 1; i <= 8; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + ((x1 - x0) * i) / 8, y: y0 + ((y1 - y0) * i) / 8, id: 1 }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  const stepBefore = await page.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
+  await touchSwipe(page, 300, 150, 120, 150);
+  await sleep(500);
+  const stepAfter = await page.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
+  check('8a touch swipe moves to the next step', stepAfter === stepBefore + 1);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check('8b no horizontal overflow at 390px', overflow <= 1, `overflow=${overflow}px`);
+
+  // ---- 9. Reset restores the seed ----
+  await page.locator('#resetDemo').click();
+  await page.locator('#resetDemo').click();
+  await sleep(400);
+  check('9a reset clears the bookings badge', (await page.locator('#bookingsBadge').isVisible()) === false);
+  check('9b reset restores 10 listings', (await page.locator('#listings .card').count()) === 10);
+  check('9c match results cleared by reset', (await page.locator('#matchResults .match-card').count()) === 0);
+
+  // ---- 10. Desktop 1280px ----
+  const ctx2 = await browser.newContext({ timezoneId: 'America/Toronto', viewport: { width: 1280, height: 900 } });
+  const pg2 = await ctx2.newPage();
+  pg2.on('pageerror', (e) => errors.push('desktop pageerror: ' + String(e).slice(0, 200)));
+  await pg2.goto(BASE, { waitUntil: 'networkidle' });
+  await pg2.waitForSelector('#listings .card', { timeout: 15000 });
+  const overflow2 = await pg2.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check('10a no horizontal overflow at 1280px', overflow2 <= 1, `overflow=${overflow2}px`);
+  check('10b match panel present on desktop', (await pg2.locator('#matchPanel').count()) === 1);
+  await ctx2.close();
+
+  check('11 no page/console errors throughout', errors.length === 0, errors.slice(0, 3).join(' | '));
+} catch (e) {
+  failed++;
+  failures.push('harness: ' + String(e).slice(0, 300));
+  console.log('  FAIL harness', String(e).slice(0, 500));
+} finally {
+  if (browser) await browser.close();
+  if (server) server.close();
+  if (relayProc) relayProc.kill();
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failures.length) console.log('failures:', failures.join(' | '));
+process.exit(failed ? 1 : 0);

@@ -1,27 +1,27 @@
 // ComputeGrid — AI Compute Marketplace (browser UI). Imports pure logic from lib.js.
+// State lives behind the data layer (store.js): the app never touches
+// localStorage directly, so swapping in the Supabase adapter later is a
+// config change (see docs/DATA-LAYER.md).
 import {
-  STORAGE_KEY, MY_PROVIDER, MAX_BOOKING_HOURS, GPU_TYPES, REGIONS,
-  seedState, computeTotalCents, formatMoney, formatPerGpuHour,
+  MY_PROVIDER, MAX_BOOKING_HOURS, GPU_TYPES, REGIONS,
+  computeTotalCents, formatMoney, formatPerGpuHour,
   isBookable, isWindowOpen, filterListings, sortListings, validateBooking,
   createReservation, transitionReservation, myListings, incomingReservations,
   setListingPaused, setListingPrice, usageProgress, usageLabel, totals, demoFrames,
+  getProvider, isProviderVerified, verificationLabel, uptime30d,
+  rankJobOffers, availabilityTick, gpuStatusLine,
+  calendarDays, validateBookingDates,
+  createEscrowHold, releaseEscrow, refundEscrow,
 } from './lib.js';
+import { createBrowserStore } from './store.js';
 
 const $ = (s) => document.querySelector(s);
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 // --- state ---------------------------------------------------------------
-let state = load();
-function load() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) { const s = JSON.parse(raw); if (s.listings && s.reservations) return s; }
-  } catch { /* corrupted state -> reseed */ }
-  const s = seedState();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  return s;
-}
-function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+const store = createBrowserStore();
+let state = store.load();
+function save() { store.save(); }
 
 // --- toast -----------------------------------------------------------------
 let toastTimer = null;
@@ -117,6 +117,9 @@ function renderListings() {
   }
   el.innerHTML = list.map((l) => {
     const open = isBookable(l, today);
+    const p = getProvider(state, l.provider);
+    const verified = isProviderVerified(p);
+    const health = p ? p.healthStatus : 'pending';
     return `<article class="card" data-id="${l.id}">
       <div class="card-head">
         <div><div class="gpu">${l.gpu}</div>
@@ -128,11 +131,14 @@ function renderListings() {
         <span class="pill">${l.vramGb} GB VRAM</span>
         <span class="pill">${l.interconnect}</span>
         <span class="pill">★ ${l.rating.toFixed(1)}</span>
+        <span class="pill ${verified ? 'green' : 'amber'}">${verified ? '✓ Verified' : '⏳ Verification pending'}</span>
+        <span class="pill"><span class="health-dot ${health}">●</span> ${health === 'healthy' ? 'Healthy' : health === 'degraded' ? 'Degraded' : 'Check pending'}</span>
+        ${p && p.benchmarkScore != null ? `<span class="pill">Bench ${p.benchmarkScore}</span>` : ''}
         ${l.paused ? '<span class="pill amber">Paused</span>' : ''}
         ${!isWindowOpen(l, today) ? '<span class="pill red">Window closed</span>' : ''}
       </div>
       <div class="card-foot">
-        <span class="uptime">Uptime ${l.uptimePct}% · till ${l.windowEnd}</span>
+        <span class="uptime">${gpuStatusLine(l, state)} · uptime ${l.uptimePct}% · till ${l.windowEnd}</span>
         <button class="btn small" data-reserve="${l.id}" ${open ? '' : 'disabled'}>${open ? 'Reserve' : 'Unavailable'}</button>
       </div>
     </article>`;
@@ -148,12 +154,76 @@ $('#priceSelect').addEventListener('change', (e) => { filters.maxPriceCents = e.
 $('#minGpus').addEventListener('change', (e) => { filters.minAvailable = e.target.value ? +e.target.value : null; renderListings(); });
 $('#sortSelect').addEventListener('change', (e) => { filters.sort = e.target.value; renderListings(); });
 
+// --- smarter matching: "Find compute for my job" ---------------------------
+// Ranked offers with a transparent, explainable score (see lib.js
+// rankJobOffers). A listing only ranks if it can actually run the job:
+// bookable, enough GPUs free, and per-GPU VRAM >= model size.
+$('#jobModel').addEventListener('change', (e) => {
+  if (e.target.value) $('#jobSize').value = e.target.value;
+});
+$('#jobSize').addEventListener('input', () => { $('#jobModel').value = ''; });
+let lastJob = null;
+function readJob() {
+  return {
+    modelSizeGb: Math.max(1, parseInt($('#jobSize').value, 10) || 1),
+    gpuCount: Math.max(1, parseInt($('#jobGpus').value, 10) || 1),
+    hours: Math.max(1, parseInt($('#jobHours').value, 10) || 1),
+    budgetCents: Math.max(0, Math.round((parseFloat($('#jobBudget').value) || 0) * 100)),
+    gpuType: $('#jobGpu').value,
+  };
+}
+function renderMatchResults(result, job) {
+  const el = $('#matchResults');
+  const { offers, excluded, excludedReasons } = result;
+  const head = `<div class="match-head">${offers.length} ranked offer${offers.length === 1 ? '' : 's'} for a ${job.modelSizeGb} GB model · ${job.gpuCount} GPU${job.gpuCount > 1 ? 's' : ''} · ${job.hours}h · budget ${formatMoney(job.budgetCents)}</div>`;
+  const excl = excluded > 0
+    ? `<div class="fineprint">${excluded} listing${excluded === 1 ? '' : 's'} can't run this job: ${[
+      excludedReasons.vram ? `${excludedReasons.vram} VRAM too small` : '',
+      excludedReasons.stock ? `${excludedReasons.stock} not enough GPUs free` : '',
+      excludedReasons.window ? `${excludedReasons.window} paused or outside window` : '',
+      excludedReasons.type ? `${excludedReasons.type} wrong GPU type` : '',
+    ].filter(Boolean).join(' · ')}.</div>` : '';
+  if (!offers.length) {
+    el.innerHTML = head + excl + `<div class="empty"><span class="big">🎯</span>No listing can run this job as specified.<br>Try a smaller model, fewer GPUs, or a longer window.</div>`;
+    return;
+  }
+  el.innerHTML = head + excl + offers.map((o, i) => {
+    const l = o.listing;
+    const over = o.overBudgetCents > 0;
+    return `<article class="card match-card" data-rank="${i + 1}">
+      <div class="card-head">
+        <div><div class="gpu">#${i + 1} · ${l.gpu}</div>
+        <div class="meta"><b>${l.provider} · ${l.datacentre}</b> — ${l.region}</div></div>
+        <div class="price">${formatMoney(o.totalCents)}<small>${job.gpuCount} × ${job.hours}h total</small></div>
+      </div>
+      <div class="score-row"><span>Match score</span><div class="score-bar"><i style="width:${o.score}%"></i></div><b>${o.score}/100</b></div>
+      <div class="score-parts">${['price', 'fit', 'rating', 'speed', 'uptime'].map((k) =>
+        `<span>${k} ${o.parts[k]}</span>`).join('')}
+      </div>
+      <div class="reason-list">${o.reasons.map((r) => `<span>• ${r}</span>`).join('')}</div>
+      ${over ? `<div class="error">Over budget — this is the best available above your budget.</div>` : ''}
+      <div class="card-foot">
+        <span class="uptime">${l.available} of ${l.total} free · ${formatPerGpuHour(l.priceCents)}</span>
+        <button class="btn small" data-match-reserve="${l.id}">Reserve</button>
+      </div>
+    </article>`;
+  }).join('');
+  el.querySelectorAll('[data-match-reserve]').forEach((b) => b.addEventListener('click', () => {
+    openBooking(b.dataset.matchReserve, { gpus: job.gpuCount, hours: job.hours });
+  }));
+}
+$('#runMatch').addEventListener('click', () => {
+  lastJob = readJob();
+  const result = rankJobOffers(state.listings, lastJob, todayIso());
+  renderMatchResults(result, lastJob);
+});
+
 // --- booking sheet -------------------------------------------------------------
-let booking = null; // { listingId, gpus, hours }
-function openBooking(listingId) {
+let booking = null; // { listingId, gpus, hours, startDate }
+function openBooking(listingId, prefill) {
   const l = state.listings.find((x) => x.id === listingId);
   if (!l) return;
-  booking = { listingId, gpus: 1, hours: 24 };
+  booking = { listingId, gpus: (prefill && prefill.gpus) || 1, hours: (prefill && prefill.hours) || 24, startDate: todayIso() };
   renderBookingSheet(l);
   $('#sheetBackdrop').classList.add('open');
   $('#bookingSheet').classList.add('open');
@@ -163,14 +233,58 @@ function closeBooking() {
   $('#bookingSheet').classList.remove('open');
   booking = null;
 }
+
+// Provider verification panel: benchmark, health, 30-day uptime, reviews.
+// The badge follows the data (see lib.js isProviderVerified) — never faked.
+function verificationPanel(l) {
+  const p = getProvider(state, l.provider);
+  if (!p) return '';
+  const verified = isProviderVerified(p);
+  const up30 = uptime30d(p);
+  const bars = p.uptimeHistory.map((v) => {
+    const h = Math.max(8, Math.round((v - 96) * 12));
+    const cls = v >= 99.9 ? 'ok' : v >= 99 ? 'warn' : 'bad';
+    return `<i class="${cls}" style="height:${h}px" title="${v}%"></i>`;
+  }).join('');
+  return `<div class="verif-panel">
+    <div class="verif-head"><b>${p.name}</b><span class="pill ${verified ? 'green' : 'amber'}">${verified ? '✓ Verified provider' : '⏳ ' + verificationLabel(p)}</span></div>
+    <div class="verif-row"><span>Benchmark</span><b>${p.benchmarkScore != null ? `${p.benchmarkScore}/100 · ${p.benchmarkRuns} runs` : 'Not benchmarked yet'}</b></div>
+    ${p.benchmarkNote ? `<div class="verif-note">${p.benchmarkNote}</div>` : ''}
+    <div class="verif-row"><span>Health check</span><b><span class="health-dot ${p.healthStatus}">●</span> ${p.healthStatus === 'healthy' ? 'Healthy' : p.healthStatus === 'degraded' ? 'Degraded' : 'Pending'}</b></div>
+    <div class="verif-note">${p.healthNote}</div>
+    <div class="verif-row"><span>Uptime · 30 days</span><b>${up30 != null ? up30 + '%' : '—'}</b></div>
+    <div class="uptime-bars">${bars}</div>
+    <div class="verif-row"><span>Reviews</span><b>★ ${p.rating.toFixed(1)} · ${p.reviewCount} reviews</b></div>
+    ${p.reviews.slice(0, 2).map((r) => `<div class="review">“${r.text}” <span>— ${r.author}, ${'★'.repeat(r.rating)}</span></div>`).join('')}
+  </div>`;
+}
+
+// Booking calendar: next 14 days with free GPUs per day. Days with fewer
+// free GPUs than the booking needs are blocked. Tap a day to set the start.
+function calendarPanel(l) {
+  const days = calendarDays(state, l, todayIso(), 14);
+  return `<div class="cal-wrap">
+    <div class="cal-title">Availability calendar — next 14 days <span class="fineprint">free GPUs per day</span></div>
+    <div class="cal-grid">${days.map((d) => {
+      const blocked = d.free < booking.gpus;
+      const sel = d.date === booking.startDate;
+      const label = new Date(`${d.date}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      return `<button class="cal-day${sel ? ' sel' : ''}${blocked ? ' blocked' : ''}" data-date="${d.date}" ${blocked ? 'disabled' : ''} title="${d.date} — ${d.free} free"><span>${label}</span><b>${d.free}</b></button>`;
+    }).join('')}</div>
+    <div class="fineprint">Existing reservations block these days. Your booking covers ${Math.max(1, Math.ceil(booking.hours / 24))} day${Math.max(1, Math.ceil(booking.hours / 24)) === 1 ? '' : 's'} from the start date.</div>
+  </div>`;
+}
+
 function renderBookingSheet(l) {
   const today = todayIso();
-  const err = validateBooking(l, booking.gpus, booking.hours, today);
+  const err = validateBooking(l, booking.gpus, booking.hours, today)
+    || validateBookingDates(state, l, booking.gpus, booking.hours, booking.startDate, today);
   const total = err ? null : computeTotalCents(booking.gpus, booking.hours, l.priceCents);
   $('#sheetBody').innerHTML = `
     <button class="sheet-close" id="sheetClose" aria-label="Close">×</button>
     <h2>${l.gpu}</h2>
-    <div class="meta"><b>${l.provider} · ${l.datacentre}</b> — ${l.region}<br>${l.available} of ${l.total} GPUs free · uptime ${l.uptimePct}% · ★ ${l.rating.toFixed(1)}</div>
+    <div class="meta"><b>${l.provider} · ${l.datacentre}</b> — ${l.region}<br>${gpuStatusLine(l, state)} · uptime ${l.uptimePct}% · ★ ${l.rating.toFixed(1)}</div>
+    ${verificationPanel(l)}
     <div class="spec-grid">
       <div class="spec"><span>VRAM</span><b>${l.vramGb} GB</b></div>
       <div class="spec"><span>Interconnect</span><b>${l.interconnect}</b></div>
@@ -185,18 +299,35 @@ function renderBookingSheet(l) {
     <div class="stepper-row"><label>Hours</label><div class="stepper-ctl">
       <button id="hrMinus" aria-label="Fewer hours">−</button><b>${booking.hours}h</b><button id="hrPlus" aria-label="More hours">+</button>
     </div></div>
+    <div class="stepper-row"><label>Start date</label><input type="date" id="startDate" value="${booking.startDate}" min="${today}" max="${l.windowEnd}"></div>
+    ${calendarPanel(l)}
     <div class="total-box"><span>Total · ${booking.gpus} GPU${booking.gpus > 1 ? 's' : ''} × ${booking.hours}h × ${formatPerGpuHour(l.priceCents)}</span><b>${total != null ? formatMoney(total) : '—'}</b></div>
     <div class="error">${err || ''}</div>
-    <p class="fineprint">Demo booking — this sends a reservation request to the provider. No payment is taken in v1; the provider confirms it in their dashboard.</p>
+    <div class="escrow-note"><b>Payment — not connected (demo).</b><br>When Stripe is connected, a hold of ${total != null ? formatMoney(total) : '—'} will be placed at booking, released to the provider on completion, or refunded if you cancel. No money moves today.</div>
+    <p class="fineprint">Demo booking — this sends a reservation request to the provider. The provider confirms it in their dashboard.</p>
     <button class="btn wide" id="confirmReserve" ${err ? 'disabled' : ''}>Reserve capacity</button>`;
   $('#sheetClose').addEventListener('click', closeBooking);
   $('#gpuMinus').addEventListener('click', () => { booking.gpus = Math.max(1, booking.gpus - 1); renderBookingSheet(l); });
   $('#gpuPlus').addEventListener('click', () => { booking.gpus = Math.min(l.available, booking.gpus + 1); renderBookingSheet(l); });
   $('#hrMinus').addEventListener('click', () => { booking.hours = Math.max(1, booking.hours - 1); renderBookingSheet(l); });
   $('#hrPlus').addEventListener('click', () => { booking.hours = Math.min(MAX_BOOKING_HOURS, booking.hours + 1); renderBookingSheet(l); });
+  $('#startDate').addEventListener('change', (e) => { booking.startDate = e.target.value || todayIso(); renderBookingSheet(l); });
+  document.querySelectorAll('.cal-day:not(.blocked)').forEach((b) => b.addEventListener('click', () => {
+    booking.startDate = b.dataset.date; renderBookingSheet(l);
+  }));
   $('#confirmReserve').addEventListener('click', () => {
-    const res = createReservation(state, l.id, booking.gpus, booking.hours, todayIso());
+    const res = createReservation(state, l.id, booking.gpus, booking.hours, todayIso(), booking.startDate);
     if (res.error) { toast(res.error); return; }
+    // Phase B: when Stripe is connected, a hold is placed at booking and a
+    // failed hold cancels the reservation ("no hold, no booking"). In the
+    // demo paymentsConnected is false, so this path never runs.
+    if (state.paymentsConnected) {
+      const hold = createEscrowHold(state, res.reservation.id);
+      if (hold.error) {
+        transitionReservation(state, res.reservation.id, 'cancelled');
+        save(); toast(hold.error); return;
+      }
+    }
     save(); closeBooking(); renderListings(); renderBookingsBadge();
     toast(`Reserved ${res.reservation.gpus} × ${res.reservation.gpu} — ${res.reservation.id} pending`);
     switchTab('bookings');
@@ -304,6 +435,64 @@ function renderProvider() {
   bind('data-decline', 'cancelled', 'Reservation declined — GPUs released');
   bind('data-start', 'active', 'Usage started');
   bind('data-complete', 'completed', 'Reservation completed');
+  // Phase B: escrow follows the reservation lifecycle. A completed booking
+  // releases its hold to the provider; a cancelled one refunds it. In the
+  // demo paymentsConnected is false, so paymentStatus is 'none' and these
+  // never fire — the state machine is exercised by the regression suite.
+  document.querySelectorAll('[data-complete]').forEach((b) => b.addEventListener('click', () => {
+    const r = state.reservations.find((x) => x.id === b.dataset.complete);
+    if (r && r.paymentStatus === 'held') {
+      const rel = releaseEscrow(state, r.id);
+      if (rel.ok) { save(); toast('Hold released to the provider'); }
+    }
+  }));
+  document.querySelectorAll('[data-decline]').forEach((b) => b.addEventListener('click', () => {
+    const r = state.reservations.find((x) => x.id === b.dataset.decline);
+    if (r && r.paymentStatus === 'held') {
+      const ref = refundEscrow(state, r.id);
+      if (ref.ok) { save(); toast('Hold refunded to the buyer'); }
+    }
+  }));
+  renderProviderVerification();
+  renderEscrowSection();
+}
+
+// --- provider verification + escrow (Provider tab) ---------------------------
+function renderProviderVerification() {
+  const el = $('#providerVerification');
+  el.innerHTML = state.providers.map((p) => {
+    const verified = isProviderVerified(p);
+    const up30 = uptime30d(p);
+    const n = state.listings.filter((l) => l.provider === p.name).length;
+    return `<article class="card">
+      <div class="card-head">
+        <div><div class="gpu">${p.name}</div>
+        <div class="meta">${n} listing${n === 1 ? '' : 's'} · ★ ${p.rating.toFixed(1)} · ${p.reviewCount} reviews</div></div>
+        <span class="pill ${verified ? 'green' : 'amber'}">${verified ? '✓ Verified' : '⏳ Pending'}</span>
+      </div>
+      <div class="verif-row"><span>Benchmark</span><b>${p.benchmarkScore != null ? `${p.benchmarkScore}/100 · ${p.benchmarkRuns} runs` : 'Not benchmarked yet'}</b></div>
+      <div class="verif-row"><span>Health</span><b><span class="health-dot ${p.healthStatus}">●</span> ${p.healthStatus === 'healthy' ? 'Healthy' : p.healthStatus === 'degraded' ? 'Degraded' : 'Check pending'}</b></div>
+      <div class="verif-note">${p.healthNote}</div>
+      <div class="verif-row"><span>Uptime · 30 days</span><b>${up30 != null ? up30 + '%' : '—'}</b></div>
+      ${verified ? '' : `<div class="error">${verificationLabel(p)}</div>`}
+    </article>`;
+  }).join('');
+}
+
+function renderEscrowSection() {
+  const el = $('#escrowSection');
+  if (!state.paymentsConnected) {
+    el.innerHTML = `<div class="escrow-note"><b>Payments are not connected.</b><br>No money moves in this demo — bookings are requests only. To activate escrow holds: finish Stripe onboarding, add the Stripe keys in Vercel, and wire the server routes. Exact steps: <b>docs/STRIPE-ACTIVATION.md</b> in the repo.</div>`;
+    return;
+  }
+  const rows = state.escrowLedger;
+  el.innerHTML = rows.length ? rows.map((e) => `
+    <article class="card"><div class="card-head">
+      <div><div class="gpu">${e.kind} · ${formatMoney(e.amountCents)}</div>
+      <div class="meta">${e.id} · booking ${e.reservationId} · ${new Date(e.createdAt).toLocaleDateString()}</div></div>
+      <span class="status ${e.status === 'held' ? 'confirmed' : e.status === 'released' ? 'active' : 'cancelled'}">${e.status}</span>
+    </div><div class="fineprint">${e.note}</div></article>`).join('')
+    : `<div class="empty"><span class="big">💳</span>No holds yet — holds appear here when bookings are made.</div>`;
 }
 
 // --- reset -----------------------------------------------------------------------
@@ -330,8 +519,8 @@ $('#resetDemo').addEventListener('click', () => {
   resetArmed = false;
   btn.textContent = 'Reset demo';
   btn.classList.remove('armed');
-  state = seedState();
-  save();
+  state = store.reset();
+  $('#matchResults').innerHTML = '';
   // Restore the pristine view too: clear filters so the seed catalogue shows.
   Object.assign(filters, { query: '', gpu: '', region: '', maxPriceCents: null, minAvailable: null, onlyOpen: false, sort: 'price-asc' });
   $('#searchInput').value = '';
@@ -346,9 +535,34 @@ $('#resetDemo').addEventListener('click', () => {
   toast('Demo reset');
 });
 
+// --- live availability (simulated demo data) ------------------------------------
+// Every 30s one GPU on one listing is taken by, or released back from,
+// outside demand. The label always says "simulated" until a real backend
+// exists — see the footer. The tick never breaks a booking: it stays inside
+// [0, total - maintenance - GPUs held by real reservations].
+function updateLiveLine() {
+  const el = $('#liveLine');
+  if (!el) return;
+  const ago = state.lastLiveTick
+    ? Math.max(0, Math.round((Date.now() - new Date(state.lastLiveTick).getTime()) / 1000))
+    : null;
+  el.innerHTML = `● Live availability — <b>simulated demo data</b> · updated ${ago == null || ago < 5 ? 'just now' : ago + 's ago'}`;
+}
+setInterval(() => {
+  const change = availabilityTick(state);
+  if (!change) return;
+  save();
+  updateLiveLine();
+  if ($('#findView').style.display !== 'none' && !$('#bookingSheet').classList.contains('open')) renderListings();
+}, 30000);
+
 // --- init -------------------------------------------------------------------------
 buildGpuChips();
 renderSteps();
 renderListings();
 renderBookingsBadge();
-setInterval(() => { if ($('#bookingsView').style.display !== 'none') renderBookings(); }, 5000);
+updateLiveLine();
+setInterval(() => {
+  if ($('#bookingsView').style.display !== 'none') renderBookings();
+  updateLiveLine();
+}, 5000);

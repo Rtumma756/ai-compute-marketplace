@@ -10,22 +10,32 @@ export const GPU_TYPES = ['H100 80GB', 'H200', 'A100 80GB', 'A100 40GB', 'L40S',
 export const REGIONS = ['Toronto Downtown', 'North York', 'Mississauga', 'Scarborough', 'Markham', 'Vaughan'];
 
 export function seedListings() {
+  // maintenance = GPUs down for maintenance (total = available + reserved + maintenance).
+  // L9 has 2 GPUs in maintenance at seed; everything else is 0.
   return [
-    { id: 'L1', provider: 'Equinix', datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H100 80GB', vramGb: 80, total: 64, available: 32, priceCents: 240, uptimePct: 99.98, interconnect: 'NVLink', storageTb: 4, networkGbps: 400, rating: 4.9, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
-    { id: 'L2', provider: 'Cologix', datacentre: 'TOR-1', region: 'North York', gpu: 'H100 80GB', vramGb: 80, total: 16, available: 16, priceCents: 225, uptimePct: 99.95, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-15', paused: false },
-    { id: 'L3', provider: 'eStruxture', datacentre: 'TOR-2', region: 'Mississauga', gpu: 'A100 80GB', vramGb: 80, total: 48, available: 24, priceCents: 155, uptimePct: 99.9, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.7, windowStart: '2026-12-04', windowEnd: '2027-02-28', paused: false },
-    { id: 'L4', provider: 'Flexential', datacentre: 'VAU-1', region: 'Vaughan', gpu: 'L40S', vramGb: 48, total: 40, available: 40, priceCents: 95, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
-    { id: 'L5', provider: MY_PROVIDER, datacentre: 'SCA-1', region: 'Scarborough', gpu: 'RTX 4090', vramGb: 24, total: 12, available: 8, priceCents: 55, uptimePct: 99.8, interconnect: 'PCIe', storageTb: 1, networkGbps: 25, rating: 4.6, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
-    { id: 'L6', provider: 'Equinix', datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H200', vramGb: 141, total: 8, available: 8, priceCents: 310, uptimePct: 99.99, interconnect: 'NVLink', storageTb: 4, networkGbps: 400, rating: 5.0, windowStart: '2026-12-04', windowEnd: '2027-01-20', paused: false },
-    { id: 'L7', provider: 'Cologix', datacentre: 'TOR-1', region: 'North York', gpu: 'A10', vramGb: 24, total: 32, available: 20, priceCents: 45, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 1, networkGbps: 25, rating: 4.5, windowStart: '2026-12-04', windowEnd: '2027-03-31', paused: false },
-    { id: 'L8', provider: MY_PROVIDER, datacentre: 'MRK-1', region: 'Markham', gpu: 'L40S', vramGb: 48, total: 24, available: 16, priceCents: 90, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.7, windowStart: '2026-12-04', windowEnd: '2027-02-15', paused: false },
-    { id: 'L9', provider: 'Flexential', datacentre: 'MIS-1', region: 'Mississauga', gpu: 'A100 40GB', vramGb: 40, total: 16, available: 12, priceCents: 120, uptimePct: 99.85, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.6, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
-    { id: 'L10', provider: MY_PROVIDER, datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H100 80GB', vramGb: 80, total: 8, available: 4, priceCents: 235, uptimePct: 99.95, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
+    { id: 'L1', provider: 'Equinix', datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H100 80GB', vramGb: 80, total: 64, available: 32, maintenance: 0, priceCents: 240, uptimePct: 99.98, interconnect: 'NVLink', storageTb: 4, networkGbps: 400, rating: 4.9, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
+    { id: 'L2', provider: 'Cologix', datacentre: 'TOR-1', region: 'North York', gpu: 'H100 80GB', vramGb: 80, total: 16, available: 16, maintenance: 0, priceCents: 225, uptimePct: 99.95, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-15', paused: false },
+    { id: 'L3', provider: 'eStruxture', datacentre: 'TOR-2', region: 'Mississauga', gpu: 'A100 80GB', vramGb: 80, total: 48, available: 24, maintenance: 0, priceCents: 155, uptimePct: 99.9, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.7, windowStart: '2026-12-04', windowEnd: '2027-02-28', paused: false },
+    { id: 'L4', provider: 'Flexential', datacentre: 'VAU-1', region: 'Vaughan', gpu: 'L40S', vramGb: 48, total: 40, available: 40, maintenance: 0, priceCents: 95, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
+    { id: 'L5', provider: MY_PROVIDER, datacentre: 'SCA-1', region: 'Scarborough', gpu: 'RTX 4090', vramGb: 24, total: 12, available: 8, maintenance: 0, priceCents: 55, uptimePct: 99.8, interconnect: 'PCIe', storageTb: 1, networkGbps: 25, rating: 4.6, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
+    { id: 'L6', provider: 'Equinix', datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H200', vramGb: 141, total: 8, available: 8, maintenance: 0, priceCents: 310, uptimePct: 99.99, interconnect: 'NVLink', storageTb: 4, networkGbps: 400, rating: 5.0, windowStart: '2026-12-04', windowEnd: '2027-01-20', paused: false },
+    { id: 'L7', provider: 'Cologix', datacentre: 'TOR-1', region: 'North York', gpu: 'A10', vramGb: 24, total: 32, available: 20, maintenance: 0, priceCents: 45, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 1, networkGbps: 25, rating: 4.5, windowStart: '2026-12-04', windowEnd: '2027-03-31', paused: false },
+    { id: 'L8', provider: MY_PROVIDER, datacentre: 'MRK-1', region: 'Markham', gpu: 'L40S', vramGb: 48, total: 24, available: 16, maintenance: 0, priceCents: 90, uptimePct: 99.9, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.7, windowStart: '2026-12-04', windowEnd: '2027-02-15', paused: false },
+    { id: 'L9', provider: 'Flexential', datacentre: 'MIS-1', region: 'Mississauga', gpu: 'A100 40GB', vramGb: 40, total: 16, available: 12, maintenance: 2, priceCents: 120, uptimePct: 99.85, interconnect: 'PCIe', storageTb: 2, networkGbps: 100, rating: 4.6, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
+    { id: 'L10', provider: MY_PROVIDER, datacentre: 'TR1', region: 'Toronto Downtown', gpu: 'H100 80GB', vramGb: 80, total: 8, available: 4, maintenance: 0, priceCents: 235, uptimePct: 99.95, interconnect: 'NVLink', storageTb: 2, networkGbps: 200, rating: 4.8, windowStart: '2026-12-04', windowEnd: '2027-01-31', paused: false },
   ];
 }
 
 export function seedState() {
-  return { listings: seedListings(), reservations: [], seq: 1 };
+  return {
+    listings: seedListings(),
+    reservations: [],
+    seq: 1,
+    providers: seedProviders(),
+    escrowLedger: [],
+    paymentsConnected: false, // Phase B: stays false until Stripe is activated (docs/STRIPE-ACTIVATION.md)
+    lastLiveTick: null,
+  };
 }
 
 // --- money (integer cents) -------------------------------------------------
@@ -94,10 +104,16 @@ export function validateBooking(listing, gpus, hours, todayIso) {
 }
 
 // Creates a reservation and decrements availability. Returns { reservation } or { error }.
-export function createReservation(state, listingId, gpus, hours, todayIso) {
+// startDate defaults to today. A reservation holds its GPUs from the moment it is
+// created (available drops immediately), and the calendar blocks the same GPUs on
+// every day of the booking span, so a future booking cannot be double-sold.
+export function createReservation(state, listingId, gpus, hours, todayIso, startDate) {
   const listing = state.listings.find((l) => l.id === listingId);
   const error = validateBooking(listing, gpus, hours, todayIso);
   if (error) return { error };
+  const start = startDate || todayIso;
+  const dateError = validateBookingDates(state, listing, gpus, hours, start, todayIso);
+  if (dateError) return { error: dateError };
   const totalCents = computeTotalCents(gpus, hours, listing.priceCents);
   const reservation = {
     id: 'R' + String(state.seq).padStart(4, '0'),
@@ -105,6 +121,7 @@ export function createReservation(state, listingId, gpus, hours, todayIso) {
     region: listing.region, gpu: listing.gpu,
     gpus, hours, priceCents: listing.priceCents, totalCents,
     status: 'pending', createdAt: new Date().toISOString(), startedAt: null,
+    startDate: start, paymentStatus: 'none', // escrow: none | held | released | refunded
   };
   state.seq += 1;
   listing.available -= gpus;
@@ -219,6 +236,407 @@ export function totals(state) {
 // with the catalogue. The third frame is explicitly labelled an example and
 // never uses a real-looking reservation id (R0001 etc.), so it cannot be
 // mistaken for, or collide with, a real reservation.
+// ===========================================================================
+// ComputeGrid 2.0 — providers & verification, smarter matching, live
+// availability, booking calendar, escrow (prepared, not connected), and the
+// v1 -> v2 state migration. All pure logic, covered by tests/regression.mjs.
+// ===========================================================================
+
+// --- providers & verification ----------------------------------------------
+// A provider is "Verified" ONLY when the underlying data supports it:
+// a benchmark score exists, a health check has actually run (not pending),
+// at least 7 days of uptime history, and at least 5 reviews. Anything
+// short of that is labelled "Verification pending" — never faked.
+// eStruxture is deliberately unverified at seed (no benchmark, health check
+// not yet run) so the pending state is visible in the product, not just in
+// a test. Flexential IS verified but health-degraded (one real incident in
+// the last 30 days) — verified and healthy are two different things.
+
+// Deterministic 30-day uptime history: base uptime with dips on given days.
+function uptimeHistory(base, dips) {
+  return Array.from({ length: 30 }, (_, i) => {
+    const dip = dips[i] ?? 0;
+    return +(base - dip).toFixed(2);
+  });
+}
+
+export function seedProviders() {
+  return [
+    {
+      name: 'Equinix', benchmarkScore: 98, benchmarkRuns: 12,
+      benchmarkNote: 'MLPerf Inference v4.1 · ResNet-50 + Llama-2-70B',
+      healthStatus: 'healthy', healthCheckedAt: '2026-12-04T08:00:00Z',
+      healthNote: 'All 4 health checks passed (GPU, NVLink, storage, network)',
+      uptimeHistory: uptimeHistory(100, { 6: 0.4, 17: 0.2 }),
+      rating: 4.9, reviewCount: 48,
+      reviews: [
+        { author: 'Priya N.', rating: 5, date: '2026-11-28', text: 'Booked 8×H100 for a weekend fine-tune. GPUs were exactly as listed, NVLink at full speed.' },
+        { author: 'Marcus T.', rating: 5, date: '2026-11-12', text: 'Third booking here. Confirmation came in under an hour every time.' },
+      ],
+    },
+    {
+      name: 'Cologix', benchmarkScore: 96, benchmarkRuns: 9,
+      benchmarkNote: 'MLPerf Inference v4.1 · ResNet-50 + Llama-2-70B',
+      healthStatus: 'healthy', healthCheckedAt: '2026-12-04T08:00:00Z',
+      healthNote: 'All 4 health checks passed (GPU, NVLink, storage, network)',
+      uptimeHistory: uptimeHistory(100, { 3: 0.3, 11: 0.5, 22: 0.2 }),
+      rating: 4.8, reviewCount: 36,
+      reviews: [
+        { author: 'Aisha K.', rating: 5, date: '2026-11-30', text: 'Cheapest H100 in Toronto and it actually was available. No surprises on the invoice.' },
+        { author: 'Devon R.', rating: 4, date: '2026-11-05', text: 'Solid capacity, one slow reply from the provider on a Sunday.' },
+      ],
+    },
+    {
+      name: 'eStruxture', benchmarkScore: null, benchmarkRuns: 0,
+      benchmarkNote: null,
+      healthStatus: 'pending', healthCheckedAt: null,
+      healthNote: 'Health check scheduled — not run yet',
+      uptimeHistory: uptimeHistory(99.9, { 9: 0.6 }),
+      rating: 4.7, reviewCount: 22,
+      reviews: [
+        { author: 'Sam W.', rating: 5, date: '2026-11-20', text: 'A100s ran a full 2-week training job without a hiccup.' },
+        { author: 'Lena M.', rating: 4, date: '2026-10-29', text: 'Good value. Would like to see benchmark results published.' },
+      ],
+    },
+    {
+      name: 'Flexential', benchmarkScore: 94, benchmarkRuns: 7,
+      benchmarkNote: 'MLPerf Inference v4.1 · ResNet-50',
+      healthStatus: 'degraded', healthCheckedAt: '2026-12-04T08:00:00Z',
+      healthNote: '1 incident in the last 30 days (Nov 19, network flap, 42 min)',
+      uptimeHistory: uptimeHistory(100, { 15: 2.9, 4: 0.3 }),
+      rating: 4.8, reviewCount: 31,
+      reviews: [
+        { author: 'Jordan P.', rating: 5, date: '2026-11-25', text: 'L40S pool is deep — got 16 GPUs same-day for inference.' },
+        { author: 'Fatima S.', rating: 4, date: '2026-11-19', text: 'Brief network blip mid-job, provider flagged it before I noticed.' },
+      ],
+    },
+    {
+      name: MY_PROVIDER, benchmarkScore: 91, benchmarkRuns: 5,
+      benchmarkNote: 'MLPerf Inference v4.1 · ResNet-50',
+      healthStatus: 'healthy', healthCheckedAt: '2026-12-04T08:00:00Z',
+      healthNote: 'All 4 health checks passed (GPU, PCIe, storage, network)',
+      uptimeHistory: uptimeHistory(100, { 8: 0.5, 21: 0.4 }),
+      rating: 4.6, reviewCount: 17,
+      reviews: [
+        { author: 'Chris B.', rating: 5, date: '2026-11-27', text: 'RTX 4090s are a bargain for small fine-tunes. Easy booking.' },
+        { author: 'Noor A.', rating: 4, date: '2026-11-08', text: 'Good for budget jobs. 25 Gbps network is the bottleneck for big checkpoints.' },
+      ],
+    },
+  ];
+}
+
+export function getProvider(state, name) {
+  return (state.providers || []).find((p) => p.name === name) || null;
+}
+
+// The verification rule. Change the data and the badge follows — the badge
+// is never set by hand.
+export function isProviderVerified(p) {
+  if (!p) return false;
+  return p.benchmarkScore != null
+    && p.healthStatus !== 'pending'
+    && Array.isArray(p.uptimeHistory) && p.uptimeHistory.length >= 7
+    && (p.reviewCount || 0) >= 5;
+}
+
+export function verificationLabel(p) {
+  if (isProviderVerified(p)) return 'Verified';
+  if (!p) return 'Unknown provider';
+  if (p.benchmarkScore == null) return 'Verification pending — no benchmark yet';
+  if (p.healthStatus === 'pending') return 'Verification pending — health check not run';
+  return 'Verification pending';
+}
+
+export function uptime30d(p) {
+  if (!p || !Array.isArray(p.uptimeHistory) || !p.uptimeHistory.length) return null;
+  const avg = p.uptimeHistory.reduce((s, v) => s + v, 0) / p.uptimeHistory.length;
+  return +avg.toFixed(2);
+}
+
+// --- smarter matching ------------------------------------------------------
+// "Find compute for my job": rank every listing against a job spec with an
+// explainable score. Weights: price 45, VRAM fit 20, provider rating 15,
+// interconnect speed 10, uptime 10. Every part is 0-100 and shown to the
+// user, so the ranking can be checked by hand. Ties break by lower total,
+// then higher rating.
+// A listing is only eligible if it can actually run the job: bookable, at
+// least gpuCount free, and per-GPU VRAM >= model size (no cross-GPU model
+// sharding is modelled — stated in the UI).
+
+export const MODEL_PRESETS = [
+  { name: 'Custom', sizeGb: 70 },
+  { name: 'Llama 3 8B', sizeGb: 16 },
+  { name: 'Mistral 7B', sizeGb: 14 },
+  { name: 'Qwen 2.5 32B', sizeGb: 65 },
+  { name: 'Llama 3 70B', sizeGb: 140 },
+  { name: 'DeepSeek-V2 67B', sizeGb: 134 },
+];
+
+const MATCH_WEIGHTS = { price: 45, fit: 20, rating: 15, speed: 10, uptime: 10 };
+
+function scorePrice(totalCents, budgetCents) {
+  if (!budgetCents || budgetCents <= 0) return 100;
+  if (totalCents > budgetCents) return 0;
+  return Math.round(100 - 50 * (totalCents / budgetCents));
+}
+
+function scoreFit(vramGb, modelSizeGb) {
+  if (!modelSizeGb || modelSizeGb <= 0) return 100;
+  const ratio = vramGb / modelSizeGb;
+  if (ratio < 1) return 0;
+  if (ratio >= 2) return 100;
+  return Math.round(60 + 40 * (ratio - 1));
+}
+
+function scoreSpeed(listing) {
+  return listing.interconnect === 'NVLink' ? 100 : 60;
+}
+
+function scoreUptime(listing) {
+  return Math.max(0, Math.min(100, Math.round(((listing.uptimePct - 99.5) / 0.49) * 100)));
+}
+
+export function rankJobOffers(listings, job, todayIso) {
+  const modelSize = job.modelSizeGb || 0;
+  const hours = job.hours || 0;
+  const gpuCount = job.gpuCount || 1;
+  const budgetCents = job.budgetCents || 0;
+  const offers = [];
+  let excluded = 0;
+  const excludedReasons = { vram: 0, stock: 0, window: 0, type: 0 };
+  for (const l of listings) {
+    if (job.gpuType && l.gpu !== job.gpuType) { excluded++; excludedReasons.type++; continue; }
+    if (!isBookable(l, todayIso)) {
+      excluded++;
+      if (l.paused) excludedReasons.window++;
+      else if (l.available < gpuCount) excludedReasons.stock++;
+      else excludedReasons.window++;
+      continue;
+    }
+    if (l.available < gpuCount) { excluded++; excludedReasons.stock++; continue; }
+    if (modelSize > 0 && l.vramGb < modelSize) { excluded++; excludedReasons.vram++; continue; }
+    const totalCents = computeTotalCents(gpuCount, hours, l.priceCents);
+    const parts = {
+      price: scorePrice(totalCents, budgetCents),
+      fit: scoreFit(l.vramGb, modelSize),
+      rating: Math.round((l.rating / 5) * 100),
+      speed: scoreSpeed(l),
+      uptime: scoreUptime(l),
+    };
+    const score = Math.round(
+      (MATCH_WEIGHTS.price * parts.price
+        + MATCH_WEIGHTS.fit * parts.fit
+        + MATCH_WEIGHTS.rating * parts.rating
+        + MATCH_WEIGHTS.speed * parts.speed
+        + MATCH_WEIGHTS.uptime * parts.uptime) / 100,
+    );
+    const reasons = [];
+    const overBudgetCents = budgetCents > 0 ? Math.max(0, totalCents - budgetCents) : 0;
+    if (overBudgetCents > 0) reasons.push(`Over budget by ${formatMoney(overBudgetCents)}`);
+    else if (budgetCents > 0 && totalCents <= budgetCents / 2) reasons.push(`Great price — ${formatMoney(totalCents)}, well under your ${formatMoney(budgetCents)} budget`);
+    else if (budgetCents > 0) reasons.push(`Fits your ${formatMoney(budgetCents)} budget — ${formatMoney(totalCents)} total`);
+    if (modelSize > 0) {
+      const ratio = l.vramGb / modelSize;
+      if (ratio >= 2) reasons.push(`Plenty of VRAM headroom (${l.vramGb} GB vs ${modelSize} GB needed)`);
+      else if (ratio < 1.25) reasons.push(`Tight VRAM fit (${l.vramGb} GB for a ${modelSize} GB model)`);
+    }
+    if (l.interconnect === 'NVLink') reasons.push('NVLink — fast multi-GPU');
+    reasons.push(`${l.rating.toFixed(1)}★ provider · ${l.uptimePct}% uptime`);
+    offers.push({ listing: l, totalCents, score, parts, reasons, overBudgetCents });
+  }
+  offers.sort((a, b) => (b.score - a.score) || (a.totalCents - b.totalCents) || (b.listing.rating - a.listing.rating));
+  return { offers, excluded, excludedReasons };
+}
+
+// --- live availability (simulated) -----------------------------------------
+// The "live" counts are a demo simulation: every tick one GPU on one
+// listing is taken by, or released back from, outside demand. The UI must
+// label this as simulated until a real backend exists — see the footer and
+// the results-count line. Bounds keep the numbers honest: available can
+// never drop below 0 and never exceed total - maintenance - GPUs held by
+// real reservations on that listing.
+
+export function bookedGpus(state, listingId) {
+  return state.reservations
+    .filter((r) => r.listingId === listingId && ['pending', 'confirmed', 'active'].includes(r.status))
+    .reduce((s, r) => s + r.gpus, 0);
+}
+
+export function maxFreeGpus(state, listing) {
+  return Math.max(0, listing.total - (listing.maintenance || 0) - bookedGpus(state, listing.id));
+}
+
+// One tick. rng is injected so tests are deterministic (defaults to Math.random).
+// Returns the change, or null when no move was possible.
+export function availabilityTick(state, rng) {
+  const rand = rng || Math.random;
+  if (!state.listings.length) return null;
+  const idx = Math.floor(rand() * state.listings.length);
+  const l = state.listings[idx];
+  const dir = rand() < 0.5 ? -1 : 1;
+  if (dir < 0 && l.available > 0) l.available -= 1;
+  else if (dir > 0 && l.available < maxFreeGpus(state, l)) l.available += 1;
+  else return null;
+  state.lastLiveTick = new Date().toISOString();
+  return { listingId: l.id, available: l.available, direction: dir };
+}
+
+export function gpuStatusLine(listing, state) {
+  const reserved = listing.total - (listing.maintenance || 0) - listing.available;
+  const parts = [`${listing.available} free`];
+  if (reserved > 0) parts.push(`${reserved} reserved`);
+  if ((listing.maintenance || 0) > 0) parts.push(`${listing.maintenance} in maintenance`);
+  return parts.join(' · ') + ` of ${listing.total}`;
+}
+
+// --- booking calendar -------------------------------------------------------
+// A reservation covers ceil(hours / 24) days starting on startDate. The
+// calendar shows, for each of the next 14 days, how many GPUs are free on
+// that listing after subtracting GPUs held by overlapping reservations.
+// A day is blocked when fewer than the GPUs being booked are free on it.
+
+export function reservationSpanDays(r) {
+  return Math.max(1, Math.ceil(r.hours / 24));
+}
+
+export function reservationDates(r) {
+  const days = [];
+  const d = new Date(`${r.startDate}T00:00:00Z`);
+  for (let i = 0; i < reservationSpanDays(r); i++) {
+    days.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return days;
+}
+
+export function dayFreeGpus(state, listing, dateIso) {
+  // Free on a day = the live right-now count, plus back the GPUs of
+  // reservations that do NOT overlap that day (their span has ended, or
+  // has not started yet — they free up again outside their span). A
+  // reservation holds its GPUs from the moment it is created, so
+  // `available` already reflects every live reservation; this keeps the
+  // calendar and the listing card in agreement (both say 32 for L1 at
+  // seed, not 64). One honest wrinkle: between booking time and a future
+  // start date the GPUs are held, so a pre-start day can read up to the
+  // held amount high — the `available` check in validateBooking still
+  // blocks any booking that would actually over-sell.
+  const notOverlapping = state.reservations
+    .filter((r) => r.listingId === listing.id
+      && ['pending', 'confirmed', 'active'].includes(r.status)
+      && !reservationDates(r).includes(dateIso))
+    .reduce((s, r) => s + r.gpus, 0);
+  return Math.max(0, listing.available + notOverlapping);
+}
+
+export function calendarDays(state, listing, startIso, n = 14) {
+  const out = [];
+  const d = new Date(`${startIso}T00:00:00Z`);
+  for (let i = 0; i < n; i++) {
+    const date = d.toISOString().slice(0, 10);
+    out.push({ date, free: dayFreeGpus(state, listing, date) });
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+// Date rules for a booking: start must be today or later, inside the
+// listing window, and every day of the span must have enough free GPUs.
+export function validateBookingDates(state, listing, gpus, hours, startDate, todayIso) {
+  if (!listing) return 'Listing not found.';
+  if (!startDate) return null;
+  if (startDate < todayIso) return 'Start date cannot be in the past.';
+  if (startDate > listing.windowEnd) return 'Start date is after this listing closes.';
+  const span = Math.max(1, Math.ceil(hours / 24));
+  const d = new Date(`${startDate}T00:00:00Z`);
+  for (let i = 0; i < span; i++) {
+    const date = d.toISOString().slice(0, 10);
+    if (date > listing.windowEnd) return `Booking runs past this listing's window (${listing.windowEnd}).`;
+    const free = dayFreeGpus(state, listing, date);
+    if (free < gpus) return `Only ${free} GPU${free === 1 ? '' : 's'} free on ${date}.`;
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return null;
+}
+
+// --- escrow (Phase B — prepared, NOT connected) -----------------------------
+// State machine: none -> held -> released | refunded. A hold is placed at
+// booking (auth), released (captured) when the reservation completes, and
+// refunded when it is cancelled before completion. Every transition writes
+// to state.escrowLedger so the Provider tab can show the money trail.
+// In the demo paymentsConnected is false, so createEscrowHold refuses with
+// the activation pointer — no real money ever moves. Tests exercise the
+// machine with paymentsConnected: true.
+
+export function createEscrowHold(state, reservationId) {
+  const r = state.reservations.find((x) => x.id === reservationId);
+  if (!r) return { error: 'Reservation not found.' };
+  if (!state.paymentsConnected) {
+    return { error: 'Payments are not connected — finish Stripe onboarding to take holds (see docs/STRIPE-ACTIVATION.md).' };
+  }
+  if (r.paymentStatus !== 'none') return { error: `A hold already exists for this reservation (${r.paymentStatus}).` };
+  const entry = {
+    id: `E${String(state.escrowLedger.length + 1).padStart(4, '0')}`,
+    reservationId, kind: 'hold', amountCents: r.totalCents, status: 'held',
+    createdAt: new Date().toISOString(), note: 'Hold placed at booking — released on completion.',
+  };
+  state.escrowLedger.push(entry);
+  r.paymentStatus = 'held';
+  return { ok: true, entry };
+}
+
+export function releaseEscrow(state, reservationId) {
+  const r = state.reservations.find((x) => x.id === reservationId);
+  if (!r) return { error: 'Reservation not found.' };
+  if (r.paymentStatus !== 'held') return { error: `Nothing to release — payment status is ${r.paymentStatus}.` };
+  if (r.status !== 'completed') return { error: 'Release only on completion — this reservation is still ' + r.status + '.' };
+  const entry = {
+    id: `E${String(state.escrowLedger.length + 1).padStart(4, '0')}`,
+    reservationId, kind: 'release', amountCents: r.totalCents, status: 'released',
+    createdAt: new Date().toISOString(), note: 'Hold released to the provider on completion.',
+  };
+  state.escrowLedger.push(entry);
+  r.paymentStatus = 'released';
+  return { ok: true, entry };
+}
+
+export function refundEscrow(state, reservationId) {
+  const r = state.reservations.find((x) => x.id === reservationId);
+  if (!r) return { error: 'Reservation not found.' };
+  if (r.paymentStatus !== 'held') return { error: `Nothing to refund — payment status is ${r.paymentStatus}.` };
+  if (r.status !== 'cancelled') return { error: 'Refund only on cancellation — this reservation is ' + r.status + '.' };
+  const entry = {
+    id: `E${String(state.escrowLedger.length + 1).padStart(4, '0')}`,
+    reservationId, kind: 'refund', amountCents: r.totalCents, status: 'refunded',
+    createdAt: new Date().toISOString(), note: 'Hold refunded to the buyer on cancellation.',
+  };
+  state.escrowLedger.push(entry);
+  r.paymentStatus = 'refunded';
+  return { ok: true, entry };
+}
+
+// --- v1 -> v2 state migration -----------------------------------------------
+// Old localStorage (v1) has no providers, escrowLedger, paymentsConnected,
+// lastLiveTick, maintenance, startDate or paymentStatus. Migrate in place so
+// an existing demo keeps its reservations; anything unrecognised reseeds.
+export function migrateState(raw) {
+  const seed = seedState();
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.listings)) return seed;
+  return {
+    ...seed,
+    ...raw,
+    listings: raw.listings.map((l) => ({ maintenance: 0, ...l })),
+    reservations: (raw.reservations || []).map((r) => ({
+      startDate: r.startDate || (typeof r.createdAt === 'string' ? r.createdAt.slice(0, 10) : '2026-12-04'),
+      paymentStatus: r.paymentStatus || 'none',
+      ...r,
+    })),
+    providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers : seed.providers,
+    escrowLedger: Array.isArray(raw.escrowLedger) ? raw.escrowLedger : [],
+    paymentsConnected: false, // never carried over from storage — activation is explicit
+    lastLiveTick: raw.lastLiveTick || null,
+  };
+}
+
 export function demoFrames(listings) {
   const h100 = listings.filter((l) => l.gpu === 'H100 80GB' && l.priceCents <= 250);
   const pool = h100.length ? h100 : listings;
