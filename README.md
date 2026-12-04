@@ -28,3 +28,6 @@ node tests/regression.mjs   # 90 checks, must be green before any deploy
 ## Deploy
 
 Static deployment to Vercel (team Rtumma756) via the `create_deployment` API with the files inlined. No Git link — push to GitHub for source, deploy via API.
+
+- First deploy: `dpl_BjTENzM9QTG3jVjHnHvVbbG8pCYq` (Dec 4, 2026)
+- Fix round (6 live tap-through bugs): `dpl_Gvr23KqjEq5hXo4ur57HvzvRAHA2` (Dec 4, 2026) — suite 90/90, headless 22/22 at 390px
