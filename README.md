@@ -2,7 +2,7 @@
 
 A marketplace for distributing AI compute capacity available from local data centres. Data centres list spare GPU capacity; buyers browse, filter and reserve it.
 
-**Live:** https://ai-compute-marketplace.vercel.app (pending first deploy — see below)
+**Live:** https://ai-compute-marketplace.vercel.app
 **Repo:** https://github.com/Rtumma756/ai-compute-marketplace
 
 ## What it does (v1)
