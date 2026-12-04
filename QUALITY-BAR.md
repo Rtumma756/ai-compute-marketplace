@@ -42,7 +42,7 @@ Standing rules + proven-good list + regression gate. No fix or update ships unle
 ## Regression suite
 
 `node tests/regression.mjs` — 153 checks, all pure-logic (lib.js + store.js). Run: `node tests/regression.mjs`.
-`node tests/verify-live.mjs` — 45 headless browser checks at 390px + 1280px (local static server, or `BASE_URL=<live> node tests/verify-live.mjs` for the live site).
+`node tests/verify-live.mjs` — 46 headless browser checks at 390px + 1280px (local static server, or `BASE_URL=<live> node tests/verify-live.mjs` for the live site). Desktop runs in a fresh browser launch, not a second context — the shared network state flakes the proxy tunnel (ERR_TUNNEL_CONNECTION_FAILED) even though the relay itself is fine.
 
 PHONE items (verified on the user's phone, never from desktop):
 - Swipe between the 3 steps; 390px layout with no overflow; tap flows (filter → match → reserve → confirm → bookings badge); the new panels (match results, verification, calendar) on a real phone.
@@ -51,4 +51,4 @@ PHONE items (verified on the user's phone, never from desktop):
 
 Suite green on Dec 4, 2026: **67 passed, 0 failed** before first deploy.
 Fix round Dec 4, 2026 (6 bugs from the live tap-through): **90 passed, 0 failed**, plus 22/22 headless browser checks at 390px (demo totals, provider confirm/start on another provider's listing, usage tick, two-tap reset, no horizontal overflow).
-2.0 Dec 4, 2026: **153 passed, 0 failed** (regression) + **45 passed, 0 failed** (headless live: matching, verification, calendar, tick, escrow-not-connected, lifecycle, reset, 390px + 1280px, no console errors).
+2.0 Dec 4, 2026: **153 passed, 0 failed** (regression) + **46 passed, 0 failed** (headless live, local AND production: matching, verification, calendar, tick, escrow-not-connected, lifecycle, reset, 390px + 1280px, no console errors). Deployment `dpl_2x3wRJS45RFKhyvmn4eddUkArnar`, byte-verified live.

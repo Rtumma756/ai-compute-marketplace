@@ -88,7 +88,10 @@ try {
     if (relayProc || (await waitForPort(RELAY_PORT, 2))) contextOpts.proxy = { server: `http://127.0.0.1:${RELAY_PORT}` };
     else console.log('WARN: proxy relay unavailable; live run may fail');
   }
-  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  // --ignore-certificate-errors: the VM egress proxy MITMs TLS, so the
+  // extracted Chrome distrusts the live cert chain. The site's own cert is
+  // fine (curl verifies it); this flag is harness-only, never the app.
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--ignore-certificate-errors'] });
   const ctx = await browser.newContext(contextOpts);
   const page = await ctx.newPage();
   const errors = [];
@@ -243,16 +246,25 @@ try {
   check('9b reset restores 10 listings', (await page.locator('#listings .card').count()) === 10);
   check('9c match results cleared by reset', (await page.locator('#matchResults .match-card').count()) === 0);
 
-  // ---- 10. Desktop 1280px ----
-  const ctx2 = await browser.newContext({ timezoneId: 'America/Toronto', viewport: { width: 1280, height: 900 } });
+  // ---- 10. Desktop 1280px — fresh browser, not a second context ----
+  // A second context in the same browser instance flakes the proxy tunnel
+  // (ERR_TUNNEL_CONNECTION_FAILED) even though the relay itself is fine
+  // (verified: sequential curl CONNECTs through it return 200). A fresh
+  // browser launch sidesteps the shared network state.
+  await browser.close();
+  browser = null;
+  const browser2 = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--ignore-certificate-errors'] });
+  const ctx2 = await browser2.newContext({ timezoneId: 'America/Toronto', viewport: { width: 1280, height: 900 }, ...(contextOpts.proxy ? { proxy: contextOpts.proxy } : {}) });
   const pg2 = await ctx2.newPage();
   pg2.on('pageerror', (e) => errors.push('desktop pageerror: ' + String(e).slice(0, 200)));
-  await pg2.goto(BASE, { waitUntil: 'networkidle' });
+  pg2.on('console', (m) => { if (m.type() === 'error') errors.push('desktop console: ' + m.text().slice(0, 200)); });
+  await pg2.goto(BASE, { waitUntil: 'networkidle', timeout: 60000 });
   await pg2.waitForSelector('#listings .card', { timeout: 15000 });
   const overflow2 = await pg2.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check('10a no horizontal overflow at 1280px', overflow2 <= 1, `overflow=${overflow2}px`);
   check('10b match panel present on desktop', (await pg2.locator('#matchPanel').count()) === 1);
-  await ctx2.close();
+  check('10c desktop shows Verified badges', (await pg2.locator('#listings').innerText()).includes('✓ Verified'));
+  await browser2.close();
 
   check('11 no page/console errors throughout', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) {
