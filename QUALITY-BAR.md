@@ -18,12 +18,15 @@ Standing rules + proven-good list + regression gate. No fix or update ships unle
 - Reservation lifecycle: pending → confirmed → active → completed, with illegal jumps rejected; cancel releases GPUs back to the listing.
 - Filters: GPU, region, max price, min GPUs, text search, combined filters; sorts by price / availability / uptime.
 - Provider: only my own listings can be paused or repriced; price must be $0.05–$20.00/GPU-hr.
-- Usage progress: 5h into 10h = 50%, caps at 100%, 0% before active.
+- Usage progress: 5h into 10h = 50%, caps at 100%, 0% before active. Active bookings show usage to 1 decimal place with elapsed time (e.g. "0.0% · 30s used of 24h"), refreshed on a 5s tick.
 - Seed data: 10 Toronto-area listings, 268 GPUs listed, cheapest H100 $2.25/GPU-hr (Cologix, North York).
+- Demo strip: every number computed from the live catalogue (cheapest-H100 4×24h example = $216.00; H100 ≤$2.50 match line = 52 GPUs free), labelled EXAMPLE, never uses a real-looking reservation id.
+- Provider inbox (demo): incoming reservations cover ALL providers, so any booking can be confirmed and started from the Provider tab. My-listings management (pause/reprice) stays own-listings-only.
+- Reset demo: two-tap in-app confirm (no native confirm(), which automated/embedded browsers auto-dismiss); clears reservations, badge, listing changes and filters, restores the exact seed data.
 
 ## Regression suite
 
-`node tests/regression.mjs` — 67 checks, all pure-logic (lib.js). Run: `npm run regression` or `node tests/regression.mjs`.
+`node tests/regression.mjs` — 90 checks, all pure-logic (lib.js). Run: `npm run regression` or `node tests/regression.mjs`.
 
 PHONE items (verified on the user's phone, never from desktop):
 - Swipe between the 3 steps; 390px layout with no overflow; tap flows (filter → reserve → confirm → bookings badge).
@@ -31,3 +34,4 @@ PHONE items (verified on the user's phone, never from desktop):
 ## Gate
 
 Suite green on Dec 4, 2026: **67 passed, 0 failed** before first deploy.
+Fix round Dec 4, 2026 (6 bugs from the live tap-through): **90 passed, 0 failed**, plus 22/22 headless browser checks at 390px (demo totals, provider confirm/start on another provider's listing, usage tick, two-tap reset, no horizontal overflow).

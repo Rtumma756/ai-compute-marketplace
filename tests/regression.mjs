@@ -6,7 +6,8 @@ import {
   seedState, seedListings, computeTotalCents, formatMoney, formatPerGpuHour,
   isWindowOpen, isBookable, filterListings, sortListings, validateBooking,
   createReservation, transitionReservation, myListings, reservationsForMyListings,
-  setListingPaused, setListingPrice, usageProgress, totals, MY_PROVIDER, GPU_TYPES,
+  incomingReservations, setListingPaused, setListingPrice, usageProgress,
+  usageElapsedSeconds, formatElapsed, usageLabel, totals, demoFrames, MY_PROVIDER, GPU_TYPES,
 } from '../lib.js';
 
 const TODAY = '2026-12-04';
@@ -123,6 +124,59 @@ const t = totals(st);
 check('open reservations counted', t.openReservations === 2); // R0001 completed, R0003 pending, R0004 pending
 check('committed spend is exact cents', t.committedCents === 45 + 2 * 5 * 90); // R0003: 1x1x$0.45; R0004: 2x5x$0.90
 check('total GPUs listed is 268', t.totalGpusListed === 268);
+
+// --- Dec 4 fix round: 6 bugs found by the live browser tap-through ---
+
+console.log('== BUG 1: demo strip total must match the live catalogue ==');
+// Cheapest H100 is Cologix $2.25 -> 4 x 24h = $216.00 (was hard-coded $230.40, the Equinix $2.40 price).
+const frames = demoFrames(seedListings());
+check('demo example total is $216.00 (4x24h at cheapest H100 $2.25)', frames[1].lines[1][1].includes('$216.00'));
+check('demo example total equals computed cheapest-H100 total', frames[1].lines[1][1] === `Total ${formatMoney(computeTotalCents(4, 24, 225))} — request sent`);
+
+console.log('== BUG 2: provider inbox covers reservations on ANY listing ==');
+const st2 = seedState();
+const other = createReservation(st2, 'L2', 4, 24, TODAY).reservation; // Cologix, not my provider
+check('reservation on another provider\'s listing created', !!other && other.provider === 'Cologix');
+check('old my-listings inbox misses it (why the bug existed)', reservationsForMyListings(st2).length === 0);
+check('provider inbox now sees it', incomingReservations(st2).some((r) => r.id === other.id));
+check('it can be confirmed from the provider inbox', transitionReservation(st2, other.id, 'confirmed').ok === true);
+check('it can then be started from the provider inbox', transitionReservation(st2, other.id, 'active').ok === true);
+
+console.log('== BUG 3: usage visibly advances from the first seconds ==');
+const T0 = Date.parse('2026-12-04T12:00:00.000Z');
+const justStarted = { status: 'active', hours: 24, startedAt: new Date(T0).toISOString() };
+check('30s into 24h is ~0.03% (rounds to 0% as an integer)', Math.abs(usageProgress(justStarted, T0 + 30_000) * 100 - 0.0347) < 0.001);
+check('elapsed seconds at +30s is 30', usageElapsedSeconds(justStarted, T0 + 30_000) === 30);
+check('label shows 1 decimal place + elapsed time', usageLabel(justStarted, T0 + 30_000) === '0.0% · 30s used of 24h');
+check('label after 90s', usageLabel(justStarted, T0 + 90_000) === '0.1% · 1 min used of 24h');
+check('formatElapsed 59s', formatElapsed(59) === '59s');
+check('formatElapsed 60s', formatElapsed(60) === '1 min');
+check('formatElapsed 2h15m', formatElapsed(2 * 3600 + 15 * 60) === '2h 15m');
+
+console.log('== BUG 4: header free-GPU count equals the sum of the visible cards ==');
+// H100 + max $2.50: L1 32 + L2 16 + L10 4 = 52 (the demo strip used to hard-code 56).
+const h100cheap = filterListings(seedListings(), { gpu: 'H100 80GB', maxPriceCents: 250 }, TODAY);
+check('H100 + max $2.50 filter returns 3 listings', h100cheap.length === 3);
+check('their free GPUs sum to 52', h100cheap.reduce((s, l) => s + l.available, 0) === 52);
+check('demo strip match line agrees (52, not 56)', frames[0].lines[1][1] === '3 listings match — 52 GPUs free');
+
+console.log('== BUG 5: reset restores the exact seed data ==');
+// Pure-logic half: a fresh seed after activity equals the original seed.
+// (The DOM half — two-tap reset clears localStorage, badge and bookings —
+// is verified by the headless browser check; native confirm() is gone.)
+const st3 = seedState();
+createReservation(st3, 'L1', 4, 24, TODAY);
+setListingPrice(st3, 'L5', 60);
+const fresh = seedState();
+check('reset seed has no reservations', fresh.reservations.length === 0);
+check('reset seed restarts ids at R0001', fresh.seq === 1);
+check('reset seed listings equal the original seed', JSON.stringify(fresh.listings) === JSON.stringify(seedListings()));
+
+console.log('== BUG 6: demo strip is labelled an example, no colliding ids ==');
+const framesText = JSON.stringify(frames);
+check('no demo frame uses a real-looking reservation id', !/R\d{4}/.test(framesText));
+check('no demo frame mentions R0001', !framesText.includes('R0001'));
+check('third frame is explicitly an example', frames[2].lines[0][1].includes('Example') && frames[2].caption.includes('example'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

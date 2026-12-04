@@ -3,8 +3,8 @@ import {
   STORAGE_KEY, MY_PROVIDER, MAX_BOOKING_HOURS, GPU_TYPES, REGIONS,
   seedState, computeTotalCents, formatMoney, formatPerGpuHour,
   isBookable, isWindowOpen, filterListings, sortListings, validateBooking,
-  createReservation, transitionReservation, myListings, reservationsForMyListings,
-  setListingPaused, setListingPrice, usageProgress, totals,
+  createReservation, transitionReservation, myListings, incomingReservations,
+  setListingPaused, setListingPrice, usageProgress, usageLabel, totals, demoFrames,
 } from './lib.js';
 
 const $ = (s) => document.querySelector(s);
@@ -69,18 +69,18 @@ stepper.addEventListener('touchend', (e) => {
 }, { passive: true });
 
 // --- how-it-works demo strip ----------------------------------------------
-const DEMO = [
-  { lines: [['🔍', 'Search: H100 · Toronto · under $2.50', 72], ['✅', '3 listings match — 56 GPUs free', 100]], caption: '1 · Find capacity — filter by GPU, region and price' },
-  { lines: [['⚡', 'Reserve 4 × H100 · 24 hrs', 55], ['💲', 'Total $230.40 — request sent', 100]], caption: '2 · Book it — exact price before you reserve' },
-  { lines: [['📈', 'Reservation R0001 — confirmed', 80], ['⏱️', 'Usage 62% · 15 of 24 hrs used', 62]], caption: '3 · Track usage — status and spend, live' },
-];
+// Frames are computed from the live catalogue on every rotation (demoFrames
+// in lib.js), so the example total and free-GPU count always agree with the
+// listings. The strip is labelled EXAMPLE in the markup; no frame uses a
+// real-looking reservation id.
 let demoIdx = 0;
 function renderDemo() {
-  const d = DEMO[demoIdx];
+  const frames = demoFrames(state.listings);
+  const d = frames[demoIdx % frames.length];
   $('#demoScreen').innerHTML = d.lines.map(([ic, text, w]) =>
     `<div class="demo-line"><span class="ic">${ic}</span><span>${text}</span><span class="bar"><i style="--w:${w}%"></i></span></div>`).join('');
   $('#demoCaption').textContent = d.caption;
-  demoIdx = (demoIdx + 1) % DEMO.length;
+  demoIdx = (demoIdx + 1) % frames.length;
 }
 renderDemo();
 setInterval(renderDemo, 3600);
@@ -218,10 +218,10 @@ function renderBookings() {
     return;
   }
   el.innerHTML = state.reservations.map((r) => {
-    const pct = Math.round(usageProgress(r, now) * 100);
+    const pct = usageProgress(r, now) * 100;
     const actions = [];
     if (r.status === 'pending' || r.status === 'confirmed') actions.push(`<button class="btn danger small" data-cancel="${r.id}">Cancel</button>`);
-    if (r.status === 'active') actions.push(`<span class="uptime">${pct}% used · ${r.hours}h booked</span>`);
+    if (r.status === 'active') actions.push(`<span class="uptime">${usageLabel(r, now)}</span>`);
     return `<article class="card">
       <div class="card-head">
         <div><div class="gpu">${r.gpu} · ${r.gpus} GPU${r.gpus > 1 ? 's' : ''}</div>
@@ -279,7 +279,7 @@ function renderProvider() {
     if (res.error) { toast(res.error); return; }
     save(); renderProvider(); renderListings(); toast('Price updated to ' + formatPerGpuHour(cents));
   }));
-  const incoming = reservationsForMyListings(state);
+  const incoming = incomingReservations(state);
   $('#incomingList').innerHTML = incoming.length ? incoming.map((r) => {
     const acts = [];
     if (r.status === 'pending') acts.push(`<button class="btn small" data-confirm="${r.id}">Confirm</button><button class="btn danger small" data-decline="${r.id}">Decline</button>`);
@@ -288,13 +288,13 @@ function renderProvider() {
     return `<article class="card">
       <div class="card-head">
         <div><div class="gpu">${r.gpu} · ${r.gpus} GPU${r.gpus > 1 ? 's' : ''}</div>
-        <div class="meta">${r.id} · ${r.datacentre} — ${r.region}<br>${r.hours}h · ${new Date(r.createdAt).toLocaleDateString()}</div></div>
+        <div class="meta">${r.id} · <b>${r.provider}</b> · ${r.datacentre} — ${r.region}<br>${r.hours}h · ${new Date(r.createdAt).toLocaleDateString()}</div></div>
         <span class="status ${r.status}">${r.status}</span>
       </div>
       <div class="res-total">${formatMoney(r.totalCents)}</div>
       ${acts.length ? `<div class="res-actions">${acts.join('')}</div>` : ''}
     </article>`;
-  }).join('') : `<div class="empty"><span class="big">📥</span>No reservations on your listings yet.</div>`;
+  }).join('') : `<div class="empty"><span class="big">📥</span>No reservations on any listing yet.</div>`;
   const bind = (attr, to, msg) => document.querySelectorAll(`[${attr}]`).forEach((b) => b.addEventListener('click', () => {
     const res = transitionReservation(state, b.dataset[attr.replace('data-', '')], to);
     if (res.error) { toast(res.error); return; }
@@ -307,10 +307,42 @@ function renderProvider() {
 }
 
 // --- reset -----------------------------------------------------------------------
+// Two-tap in-app confirm (no native confirm()): automated and embedded
+// browsers auto-dismiss native dialogs, which silently cancelled the reset
+// and left reservations, badge and listing changes in place.
+let resetArmed = false;
+let resetArmTimer = null;
 $('#resetDemo').addEventListener('click', () => {
-  if (!confirm('Reset the demo? All reservations and listing changes go back to the seeded Toronto data.')) return;
+  const btn = $('#resetDemo');
+  if (!resetArmed) {
+    resetArmed = true;
+    btn.textContent = 'Tap again to reset';
+    btn.classList.add('armed');
+    clearTimeout(resetArmTimer);
+    resetArmTimer = setTimeout(() => {
+      resetArmed = false;
+      btn.textContent = 'Reset demo';
+      btn.classList.remove('armed');
+    }, 4000);
+    return;
+  }
+  clearTimeout(resetArmTimer);
+  resetArmed = false;
+  btn.textContent = 'Reset demo';
+  btn.classList.remove('armed');
   state = seedState();
-  save(); renderListings(); renderBookingsBadge(); switchTab('find');
+  save();
+  // Restore the pristine view too: clear filters so the seed catalogue shows.
+  Object.assign(filters, { query: '', gpu: '', region: '', maxPriceCents: null, minAvailable: null, onlyOpen: false, sort: 'price-asc' });
+  $('#searchInput').value = '';
+  $('#regionSelect').value = '';
+  $('#priceSelect').value = '';
+  $('#minGpus').value = '';
+  $('#sortSelect').value = 'price-asc';
+  buildGpuChips();
+  renderListings();
+  renderBookingsBadge();
+  switchTab('find');
   toast('Demo reset');
 });
 
@@ -319,4 +351,4 @@ buildGpuChips();
 renderSteps();
 renderListings();
 renderBookingsBadge();
-setInterval(() => { if ($('#bookingsView').style.display !== 'none') renderBookings(); }, 30000);
+setInterval(() => { if ($('#bookingsView').style.display !== 'none') renderBookings(); }, 5000);

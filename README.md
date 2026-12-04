@@ -22,7 +22,7 @@ A marketplace for distributing AI compute capacity available from local data cen
 ## Tests
 
 ```
-node tests/regression.mjs   # 67 checks, must be green before any deploy
+node tests/regression.mjs   # 90 checks, must be green before any deploy
 ```
 
 ## Deploy

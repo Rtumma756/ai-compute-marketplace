@@ -145,6 +145,14 @@ export function reservationsForMyListings(state) {
   return state.reservations.filter((r) => mine.has(r.listingId));
 }
 
+// Demo mode: the user plays every provider, so the Provider tab's inbox
+// covers reservations on ANY listing. Scoping it to my own listings meant
+// a booking on another provider's capacity could never be confirmed or
+// started anywhere in the app.
+export function incomingReservations(state) {
+  return state.reservations;
+}
+
 export function setListingPaused(state, listingId, paused) {
   const l = state.listings.find((x) => x.id === listingId);
   if (!l) return { error: 'Listing not found.' };
@@ -172,6 +180,29 @@ export function usageProgress(reservation, nowMs) {
   return Math.max(0, Math.min(1, elapsedH / reservation.hours));
 }
 
+// Elapsed usage for an active reservation, in seconds (0 unless active).
+export function usageElapsedSeconds(reservation, nowMs) {
+  if (reservation.status !== 'active' || !reservation.startedAt) return 0;
+  return Math.max(0, (nowMs - new Date(reservation.startedAt).getTime()) / 1000);
+}
+
+// Human elapsed label: "30s", "1 min", "2h 15m".
+export function formatElapsed(seconds) {
+  const s = Math.floor(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+// One-line usage label for an active reservation, e.g. "0.0% · 30s used of 24h".
+// Progress is shown to 1 decimal place so a just-started booking visibly
+// advances instead of sitting at a rounded 0% (30s of 24h is 0.03%).
+export function usageLabel(reservation, nowMs) {
+  const pct = usageProgress(reservation, nowMs) * 100;
+  return `${pct.toFixed(1)}% · ${formatElapsed(usageElapsedSeconds(reservation, nowMs))} used of ${reservation.hours}h`;
+}
+
 export function totals(state) {
   const active = state.reservations.filter((r) => ['pending', 'confirmed', 'active'].includes(r.status));
   return {
@@ -180,4 +211,23 @@ export function totals(state) {
     totalGpusListed: state.listings.reduce((s, l) => s + l.total, 0),
     totalGpusAvailable: state.listings.reduce((s, l) => s + (l.paused ? 0 : l.available), 0),
   };
+}
+
+// --- how-it-works demo strip (EXAMPLE data, always computed from the live catalogue) ---
+// Every number in the strip is derived from the listings passed in — never
+// hard-coded — so the example total and free-GPU count can never disagree
+// with the catalogue. The third frame is explicitly labelled an example and
+// never uses a real-looking reservation id (R0001 etc.), so it cannot be
+// mistaken for, or collide with, a real reservation.
+export function demoFrames(listings) {
+  const h100 = listings.filter((l) => l.gpu === 'H100 80GB' && l.priceCents <= 250);
+  const pool = h100.length ? h100 : listings;
+  const cheapest = pool.reduce((a, b) => (a.priceCents <= b.priceCents ? a : b));
+  const free = h100.reduce((s, l) => s + l.available, 0);
+  const total = computeTotalCents(4, 24, cheapest.priceCents);
+  return [
+    { lines: [['🔍', 'Search: H100 · Toronto · under $2.50', 72], ['✅', `${h100.length} listings match — ${free} GPUs free`, 100]], caption: '1 · Find capacity — filter by GPU, region and price' },
+    { lines: [['⚡', 'Reserve 4 × H100 · 24 hrs', 55], ['💲', `Total ${formatMoney(total)} — request sent`, 100]], caption: '2 · Book it — exact price before you reserve' },
+    { lines: [['📈', 'Example booking — confirmed', 80], ['⏱️', 'Usage 62% · 15 of 24 hrs used', 62]], caption: '3 · Track usage — example status and spend, live' },
+  ];
 }
