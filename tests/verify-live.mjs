@@ -149,6 +149,15 @@ try {
   await page.locator('#listings .card[data-id="L10"]').click();
   await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
   check('4a calendar renders 14 days', (await page.locator('.cal-day').count()) === 14);
+  // Fix round Dec 4: calendar labels must equal the date they book
+  // (toLocaleDateString in America/Toronto rendered Dec 6 as "Dec 5").
+  const calLabels = [];
+  for (let i = 0; i < 3; i++) {
+    const el = page.locator('.cal-day').nth(i);
+    calLabels.push({ date: await el.getAttribute('data-date'), label: await el.locator('span').innerText() });
+  }
+  const monthName = (iso) => ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(iso.slice(5, 7)) - 1] + ' ' + Number(iso.slice(8, 10));
+  check('4e calendar labels match their dates (first 3 days)', calLabels.every((c) => c.label === monthName(c.date)), JSON.stringify(calLabels));
   await page.locator(`.cal-day[data-date="${target}"]`).click();
   // Set GPUs to 4 (all free on L10).
   for (let i = 0; i < 3; i++) await page.locator('#gpuPlus').click();
@@ -165,6 +174,10 @@ try {
   const dayCell = page.locator(`.cal-day[data-date="${target}"]`);
   check('4d booked day shows 0 free and is blocked', (await dayCell.innerText()).includes('0') && (await dayCell.isDisabled()));
   await page.locator('#sheetClose').click();
+  // Fix round Dec 4: ranked offers re-derive after a booking — the sold-out
+  // NorthStack H100 must drop out of the list, not keep showing "4 of 8 free".
+  const matchAfterBook = await page.locator('#matchResults').innerText();
+  check('4f ranked offers refresh after booking (4 offers, no NorthStack H100)', (await page.locator('#matchResults .match-card').count()) === 4 && !matchAfterBook.includes('NorthStack'), matchAfterBook.slice(0, 200));
 
   // ---- 5. Provider tab: verification + escrow ----
   await page.locator('.tab[data-tab="provider"]').click();
@@ -205,6 +218,30 @@ try {
   const l5AfterCancel = await page.locator('#listings .card[data-id="L5"]').innerText();
   check('6f cancelling releases the GPU back (L5 8 of 12 free)', l5AfterCancel.includes('8 of 12 free'));
 
+  // ---- 6g-6i. Fix round Dec 4: ranked offers re-derive after a
+  // cancellation too. Small job (14 GB model, 1 GPU) so the RTX 4090 ranks.
+  // (L10 is sold out at this point, so 9 offers, not 10.)
+  await page.locator('#jobModel').selectOption('14');
+  await page.locator('#jobGpus').fill('1');
+  await page.locator('#runMatch').click();
+  await page.waitForSelector('#matchResults .match-card', { timeout: 5000 });
+  const smallCount = await page.locator('#matchResults .match-card').count();
+  check('6g small job ranks 9 offers incl. RTX 4090 (L10 sold out)', smallCount === 9 && (await page.locator('#matchResults').innerText()).includes('RTX 4090'), `count=${smallCount}`);
+  const rtxCard = page.locator('#matchResults .match-card', { hasText: 'RTX 4090' }).first();
+  await rtxCard.locator('[data-match-reserve]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  await page.locator('#confirmReserve').click();
+  await sleep(400);
+  await page.locator('.tab[data-tab="find"]').click();
+  const rtxAfterBook = await page.locator('#matchResults .match-card', { hasText: 'RTX 4090' }).first().innerText();
+  check('6h booking 1 RTX 4090 refreshes the offer to 7 of 12 free', rtxAfterBook.includes('7 of 12 free'), rtxAfterBook.slice(0, 200));
+  await page.locator('.tab[data-tab="bookings"]').click();
+  await page.locator('[data-cancel="R0003"]').click();
+  await sleep(400);
+  await page.locator('.tab[data-tab="find"]').click();
+  const rtxAfterCancel = await page.locator('#matchResults .match-card', { hasText: 'RTX 4090' }).first().innerText();
+  check('6i cancelling refreshes the offer back to 8 of 12 free', rtxAfterCancel.includes('8 of 12 free'), rtxAfterCancel.slice(0, 200));
+
   // ---- 7. Live tick: wait for the 30s tick, state must record it ----
   // Poll up to ~70s: a tick that cannot move (sold-out listing picked,
   // or ceiling reached) records nothing, so the first tick is not guaranteed.
@@ -218,10 +255,9 @@ try {
   check('7a 30s tick ran (lastLiveTick set)', typeof ticked === 'string' && ticked.length > 0);
   check('7b live line still labels the data simulated after the tick', (await page.locator('#liveLine').innerText()).includes('simulated demo data'));
 
-  // ---- 8. Swipe (real CDP touch swipe — the stepper is touch-only) + 390px overflow ----
-  // NOTE: mouse drag does NOT swipe here (v1 touch handlers, unlike the
-  // unified Pointer Events in CRM/HCM). That is a known gap, recorded in
-  // QUALITY-BAR.md as a PHONE item, not a failure of this check.
+  // ---- 8. Swipe: mouse drag + touch (unified Pointer Events) + 390px overflow ----
+  // Fix round Dec 4: the stepper was touch-only; mouse drags selected text
+  // instead of swiping. Both paths now use Pointer Events (CRM/HCM pattern).
   async function touchSwipe(pg, x0, y0, x1, y1) {
     const cdp = await pg.context().newCDPSession(pg);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0, id: 1 }] });
@@ -230,13 +266,39 @@ try {
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   }
-  const stepBefore = await page.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
-  await touchSwipe(page, 300, 150, 120, 150);
+  async function mouseDrag(pg, x0, y0, x1, y1) {
+    await pg.mouse.move(x0, y0);
+    await pg.mouse.down();
+    for (let i = 1; i <= 8; i++) await pg.mouse.move(x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8);
+    await pg.mouse.up();
+  }
+  const stepOf = async () => page.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
+  await page.locator('.dot[data-i="0"]').click();
+  await sleep(300);
+  check('8a stepper starts on step 1', (await stepOf()) === 0);
+  await mouseDrag(page, 300, 150, 120, 150);
   await sleep(500);
-  const stepAfter = await page.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
-  check('8a touch swipe moves to the next step', stepAfter === stepBefore + 1);
+  check('8b mouse drag moves to the next step', (await stepOf()) === 1);
+  await mouseDrag(page, 300, 150, 270, 150); // short drag (<60px): must NOT navigate
+  await sleep(400);
+  check('8c short mouse drag does not change step', (await stepOf()) === 1);
+  await page.locator('#nextStep').click(); // a real tap still works after a drag
+  await sleep(400);
+  check('8d tap on Next still advances', (await stepOf()) === 2);
+  await mouseDrag(page, 120, 150, 300, 150); // drag right: back a step
+  await sleep(500);
+  check('8e mouse drag right moves to the previous step', (await stepOf()) === 1);
+  await touchSwipe(page, 300, 150, 120, 150); // real touch still works
+  await sleep(500);
+  check('8f touch swipe still moves to the next step', (await stepOf()) === 2);
+  // A drag starting on a text field must NOT navigate.
+  const searchBox = await page.locator('#searchInput').boundingBox();
+  await page.locator('#searchInput').click();
+  await mouseDrag(page, searchBox.x + searchBox.width - 20, searchBox.y + searchBox.height / 2, searchBox.x + 20, searchBox.y + searchBox.height / 2);
+  await sleep(400);
+  check('8g drag starting on the search field does not change step', (await stepOf()) === 2);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  check('8b no horizontal overflow at 390px', overflow <= 1, `overflow=${overflow}px`);
+  check('8h no horizontal overflow at 390px', overflow <= 1, `overflow=${overflow}px`);
 
   // ---- 9. Reset restores the seed ----
   await page.locator('#resetDemo').click();
@@ -264,6 +326,15 @@ try {
   check('10a no horizontal overflow at 1280px', overflow2 <= 1, `overflow=${overflow2}px`);
   check('10b match panel present on desktop', (await pg2.locator('#matchPanel').count()) === 1);
   check('10c desktop shows Verified badges', (await pg2.locator('#listings').innerText()).includes('✓ Verified'));
+  // Fix round Dec 4: mouse-drag swipe works on desktop too.
+  const dStep0 = await pg2.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
+  await pg2.mouse.move(700, 200);
+  await pg2.mouse.down();
+  for (let i = 1; i <= 8; i++) await pg2.mouse.move(700 - (300 * i) / 8, 200);
+  await pg2.mouse.up();
+  await sleep(500);
+  const dStep1 = await pg2.locator('.dot.on').evaluate((el) => [...el.parentElement.children].indexOf(el));
+  check('10d mouse drag advances the stepper on desktop', dStep1 === dStep0 + 1, `step ${dStep0} -> ${dStep1}`);
   await browser2.close();
 
   check('11 no page/console errors throughout', errors.length === 0, errors.slice(0, 3).join(' | '));

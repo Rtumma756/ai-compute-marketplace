@@ -10,7 +10,7 @@ import {
   usageElapsedSeconds, formatElapsed, usageLabel, totals, demoFrames, MY_PROVIDER, GPU_TYPES,
   seedProviders, getProvider, isProviderVerified, verificationLabel, uptime30d,
   rankJobOffers, bookedGpus, maxFreeGpus, availabilityTick, gpuStatusLine,
-  reservationSpanDays, reservationDates, dayFreeGpus, calendarDays, validateBookingDates,
+  reservationSpanDays, reservationDates, dayFreeGpus, calendarDays, calendarDayLabel, validateBookingDates,
   createEscrowHold, releaseEscrow, refundEscrow, migrateState,
 } from '../lib.js';
 import { createStore, createMemoryAdapter } from '../store.js';
@@ -293,6 +293,97 @@ check('createReservation rejects a day with too few free GPUs', (() => {
   const s = seedState();
   createReservation(s, 'L10', 4, 24, TODAY, '2026-12-06');
   return createReservation(s, 'L10', 1, 24, TODAY, '2026-12-06').error !== undefined;
+})());
+
+console.log('== Dec 4 fix round: calendar day label == booked date ==');
+// The old code formatted a UTC-midnight ISO date with toLocaleDateString
+// in local time: midnight UTC is 7pm the day before in Toronto, so the
+// button labelled "Dec 5" actually booked Dec 6. The label is now parsed
+// from the ISO string, so it can never drift with the runtime timezone.
+check('label for 2026-12-06 is "Dec 6"', calendarDayLabel('2026-12-06') === 'Dec 6');
+check('label for 2026-12-04 is "Dec 4"', calendarDayLabel('2026-12-04') === 'Dec 4');
+check('label for 2027-01-01 is "Jan 1" (month boundary)', calendarDayLabel('2027-01-01') === 'Jan 1');
+check('label for 2026-12-31 is "Dec 31"', calendarDayLabel('2026-12-31') === 'Dec 31');
+check('first three calendar days: label == booked date', (() => {
+  const days = calendarDays(seedState(), seedListings()[0], '2026-12-04', 3);
+  return days[0].date === '2026-12-04' && calendarDayLabel(days[0].date) === 'Dec 4'
+    && days[1].date === '2026-12-05' && calendarDayLabel(days[1].date) === 'Dec 5'
+    && days[2].date === '2026-12-06' && calendarDayLabel(days[2].date) === 'Dec 6';
+})());
+check('all 14 calendar labels match their dates', (() => {
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const days = calendarDays(seedState(), seedListings()[0], '2026-12-04');
+  return days.every((d) => {
+    const [, m, day] = d.date.split('-').map(Number);
+    return calendarDayLabel(d.date) === `${MONTHS[m - 1]} ${day}`;
+  });
+})());
+
+console.log('== Dec 4 fix round: ranked offers re-derive from live state ==');
+// Pure-logic half: rankJobOffers reads state.listings, so re-ranking after
+// a booking/cancel reflects the new availability. (The DOM half — the app
+// re-renders #matchResults on booking/cancel/confirm — is covered by the
+// headless browser check.)
+const jobFix = { modelSizeGb: 70, hours: 24, gpuCount: 4, budgetCents: 25000 };
+check('booking NorthStack H100 (4 free) to 0 drops it from the offers', (() => {
+  const s = seedState();
+  const before = rankJobOffers(s.listings, jobFix, TODAY);
+  if (before.offers.length !== 5) return false;
+  createReservation(s, 'L10', 4, 24, TODAY);
+  const after = rankJobOffers(s.listings, jobFix, TODAY);
+  return after.offers.length === 4 && !after.offers.some((o) => o.listing.id === 'L10');
+})());
+check('cancelling brings the listing back into the offers at 4 free', (() => {
+  const s = seedState();
+  const r = createReservation(s, 'L10', 4, 24, TODAY).reservation;
+  const mid = rankJobOffers(s.listings, jobFix, TODAY);
+  transitionReservation(s, r.id, 'cancelled');
+  const after = rankJobOffers(s.listings, jobFix, TODAY);
+  return mid.offers.length === 4 && after.offers.length === 5
+    && after.offers.find((o) => o.listing.id === 'L10').listing.available === 4;
+})());
+check('NorthStack H100 4x24h at $2.35 totals $225.60', computeTotalCents(4, 24, 235) === 22560);
+
+console.log('== Dec 4 fix round: live tick drift is bounded ==');
+// Deterministic LCG so the property test is reproducible.
+function lcg(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+const inBounds = (s) => s.listings.every((l) => l.available >= 0 && l.available <= maxFreeGpus(s, l));
+check('1000 random ticks never break the bound (0 <= free <= total - maintenance - held)', (() => {
+  const s = seedState();
+  const rng = lcg(42);
+  if (!inBounds(s)) return false;
+  for (let i = 0; i < 1000; i++) { availabilityTick(s, rng); if (!inBounds(s)) return false; }
+  return true;
+})());
+check('ticks interleaved with bookings/cancels never break the bound', (() => {
+  const s = seedState();
+  const rng = lcg(7);
+  const held = [];
+  for (let i = 0; i < 300; i++) {
+    availabilityTick(s, rng);
+    if (i % 10 === 0) { const r = createReservation(s, 'L5', 1, 1, TODAY); if (r.reservation) held.push(r.reservation.id); }
+    if (i % 25 === 0 && held.length) transitionReservation(s, held.shift(), 'cancelled');
+    if (!inBounds(s)) return false;
+  }
+  return true;
+})());
+check('a +1 tick drifts the visible count up (L5 8 -> 9) but never past the ceiling', (() => {
+  const s = seedState();
+  const l5 = s.listings.find((l) => l.id === 'L5');
+  const c = availabilityTick(s, seqRng([0.45, 0.9])); // picks L5 (index 4), direction up
+  return c && c.direction === 1 && l5.available === 9 && l5.available <= maxFreeGpus(s, l5);
+})());
+check('a -1 tick on a sold-out listing returns null and stays at 0', (() => {
+  const s = seedState();
+  const l5 = s.listings.find((l) => l.id === 'L5');
+  l5.available = 0;
+  const c = availabilityTick(s, seqRng([0.45, 0.1])); // picks L5, direction down
+  return c === null && l5.available === 0;
+})());
+check('calendar day-free never exceeds total - maintenance, even after bookings', (() => {
+  const s = seedState();
+  createReservation(s, 'L10', 4, 24, TODAY, '2026-12-06');
+  return s.listings.every((l) => calendarDays(s, l, TODAY).every((d) => d.free >= 0 && d.free <= l.total - (l.maintenance || 0)));
 })());
 
 console.log('== 2.0 escrow (prepared, not connected) ==');

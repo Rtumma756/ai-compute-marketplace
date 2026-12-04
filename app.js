@@ -10,7 +10,7 @@ import {
   setListingPaused, setListingPrice, usageProgress, usageLabel, totals, demoFrames,
   getProvider, isProviderVerified, verificationLabel, uptime30d,
   rankJobOffers, availabilityTick, gpuStatusLine,
-  calendarDays, validateBookingDates,
+  calendarDays, calendarDayLabel, validateBookingDates,
   createEscrowHold, releaseEscrow, refundEscrow,
 } from './lib.js';
 import { createBrowserStore } from './store.js';
@@ -57,16 +57,53 @@ $('#nextStep').addEventListener('click', () => {
   else goStep(stepIdx + 1);
 });
 document.querySelectorAll('.dot').forEach((d) => d.addEventListener('click', () => goStep(+d.dataset.i)));
-// swipe
-let touchX = null;
-const stepper = $('#stepper');
-stepper.addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; }, { passive: true });
-stepper.addEventListener('touchend', (e) => {
-  if (touchX == null) return;
-  const dx = e.changedTouches[0].clientX - touchX;
-  if (Math.abs(dx) > 40) goStep(stepIdx + (dx < 0 ? 1 : -1));
-  touchX = null;
-}, { passive: true });
+// --- stepper swipe — unified Pointer Events (mouse + touch) -----------------
+// The old touchstart/touchend handlers were touch-only: a mouse drag did
+// nothing and selected the heading text instead. Pointer Events cover
+// touch, pen and mouse with one path; real touch input fires pointer
+// events too, so no separate touch handlers are needed (keeping both
+// would double-navigate). Same pattern as CRM/HCM (Dec 4): a gesture is
+// tracked only when it starts inside the stepper; drags starting on a
+// text field, dropdown or other input never navigate.
+let swipeX = 0, swipeY = 0, swipeActive = false, swipeMoved = false, swipeId = null;
+let pdX = 0, pdY = 0, pdTime = 0; // last pointerdown point — drag-end click filter
+function swipeExcluded(el) {
+  return !!(el && el.closest && el.closest('input, textarea, select'));
+}
+document.addEventListener('pointerdown', (e) => {
+  pdX = e.clientX; pdY = e.clientY; pdTime = Date.now();
+  if (swipeActive || swipeExcluded(e.target)) return;
+  if (!(e.target.closest && e.target.closest('#stepper'))) return;
+  swipeActive = true; swipeMoved = false; swipeId = e.pointerId; swipeX = e.clientX; swipeY = e.clientY;
+});
+document.addEventListener('pointermove', (e) => {
+  if (!swipeActive || e.pointerId !== swipeId) return;
+  if (Math.abs(e.clientX - swipeX) > 12) {
+    swipeMoved = true;
+    document.body.style.userSelect = 'none'; // stop a mouse drag selecting text
+  }
+});
+function endSwipe(e, cancelled) {
+  if (!swipeActive || (e.pointerId !== undefined && e.pointerId !== swipeId)) return;
+  const dx = e.clientX - swipeX;
+  const dy = e.clientY - swipeY;
+  swipeActive = false; swipeId = null;
+  document.body.style.userSelect = '';
+  if (cancelled || !swipeMoved) return;
+  if (Math.abs(dx) < Math.abs(dy) * 1.5) return; // mostly vertical: a scroll, not a swipe
+  if (Math.abs(dx) < 60) return;
+  goStep(stepIdx + (dx < 0 ? 1 : -1));
+}
+document.addEventListener('pointerup', (e) => endSwipe(e, false));
+document.addEventListener('pointercancel', (e) => endSwipe(e, true));
+// A drag ends with a click at the release point — ignore it. A real tap has
+// its click at (nearly) the pointerdown point, so it always passes.
+// Positional, not time-based: no flag that a later tap could trip over.
+document.addEventListener('click', (e) => {
+  if (Date.now() - pdTime < 1000 && Math.hypot(e.clientX - pdX, e.clientY - pdY) > 30) {
+    e.stopPropagation(); e.preventDefault();
+  }
+}, true);
 
 // --- how-it-works demo strip ----------------------------------------------
 // Frames are computed from the live catalogue on every rotation (demoFrames
@@ -217,6 +254,14 @@ $('#runMatch').addEventListener('click', () => {
   const result = rankJobOffers(state.listings, lastJob, todayIso());
   renderMatchResults(result, lastJob);
 });
+// Ranked offers are a view over live state: re-derive them whenever a
+// booking, cancellation, confirmation, pause or price change moves
+// availability. Without this the list went stale — after booking a listing
+// to 0 free it kept showing "4 of 8 free" until the user re-ran the match.
+function refreshMatchResults() {
+  if (!lastJob) return;
+  renderMatchResults(rankJobOffers(state.listings, lastJob, todayIso()), lastJob);
+}
 
 // --- booking sheet -------------------------------------------------------------
 let booking = null; // { listingId, gpus, hours, startDate }
@@ -268,7 +313,7 @@ function calendarPanel(l) {
     <div class="cal-grid">${days.map((d) => {
       const blocked = d.free < booking.gpus;
       const sel = d.date === booking.startDate;
-      const label = new Date(`${d.date}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const label = calendarDayLabel(d.date); // parsed from the ISO date — never via local time (see lib.js)
       return `<button class="cal-day${sel ? ' sel' : ''}${blocked ? ' blocked' : ''}" data-date="${d.date}" ${blocked ? 'disabled' : ''} title="${d.date} — ${d.free} free"><span>${label}</span><b>${d.free}</b></button>`;
     }).join('')}</div>
     <div class="fineprint">Existing reservations block these days. Your booking covers ${Math.max(1, Math.ceil(booking.hours / 24))} day${Math.max(1, Math.ceil(booking.hours / 24)) === 1 ? '' : 's'} from the start date.</div>
@@ -328,7 +373,7 @@ function renderBookingSheet(l) {
         save(); toast(hold.error); return;
       }
     }
-    save(); closeBooking(); renderListings(); renderBookingsBadge();
+    save(); closeBooking(); renderListings(); renderBookingsBadge(); refreshMatchResults();
     toast(`Reserved ${res.reservation.gpus} × ${res.reservation.gpu} — ${res.reservation.id} pending`);
     switchTab('bookings');
   });
@@ -367,7 +412,7 @@ function renderBookings() {
   el.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => {
     const res = transitionReservation(state, b.dataset.cancel, 'cancelled');
     if (res.error) { toast(res.error); return; }
-    save(); renderBookings(); renderBookingsBadge(); renderListings(); toast('Reservation cancelled — GPUs released');
+    save(); renderBookings(); renderBookingsBadge(); renderListings(); refreshMatchResults(); toast('Reservation cancelled — GPUs released');
   }));
 }
 
@@ -401,14 +446,14 @@ function renderProvider() {
     const l = state.listings.find((x) => x.id === b.dataset.pause);
     const res = setListingPaused(state, l.id, !l.paused);
     if (res.error) { toast(res.error); return; }
-    save(); renderProvider(); renderListings(); toast(l.paused ? 'Listing paused' : 'Listing live again');
+    save(); renderProvider(); renderListings(); refreshMatchResults(); toast(l.paused ? 'Listing paused' : 'Listing live again');
   }));
   document.querySelectorAll('[data-setprice]').forEach((b) => b.addEventListener('click', () => {
     const input = $('#price-' + b.dataset.setprice);
     const cents = Math.round(parseFloat(input.value) * 100);
     const res = setListingPrice(state, b.dataset.setprice, cents);
     if (res.error) { toast(res.error); return; }
-    save(); renderProvider(); renderListings(); toast('Price updated to ' + formatPerGpuHour(cents));
+    save(); renderProvider(); renderListings(); refreshMatchResults(); toast('Price updated to ' + formatPerGpuHour(cents));
   }));
   const incoming = incomingReservations(state);
   $('#incomingList').innerHTML = incoming.length ? incoming.map((r) => {
@@ -429,7 +474,7 @@ function renderProvider() {
   const bind = (attr, to, msg) => document.querySelectorAll(`[${attr}]`).forEach((b) => b.addEventListener('click', () => {
     const res = transitionReservation(state, b.dataset[attr.replace('data-', '')], to);
     if (res.error) { toast(res.error); return; }
-    save(); renderProvider(); renderBookingsBadge(); toast(msg);
+    save(); renderProvider(); renderBookingsBadge(); refreshMatchResults(); toast(msg);
   }));
   bind('data-confirm', 'confirmed', 'Reservation confirmed');
   bind('data-decline', 'cancelled', 'Reservation declined — GPUs released');
@@ -521,6 +566,7 @@ $('#resetDemo').addEventListener('click', () => {
   btn.classList.remove('armed');
   state = store.reset();
   $('#matchResults').innerHTML = '';
+  lastJob = null; // otherwise the next booking would resurrect the old job's results via refreshMatchResults
   // Restore the pristine view too: clear filters so the seed catalogue shows.
   Object.assign(filters, { query: '', gpu: '', region: '', maxPriceCents: null, minAvailable: null, onlyOpen: false, sort: 'price-asc' });
   $('#searchInput').value = '';

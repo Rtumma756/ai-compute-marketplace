@@ -452,9 +452,19 @@ export function rankJobOffers(listings, job, todayIso) {
 // The "live" counts are a demo simulation: every tick one GPU on one
 // listing is taken by, or released back from, outside demand. The UI must
 // label this as simulated until a real backend exists — see the footer and
-// the results-count line. Bounds keep the numbers honest: available can
-// never drop below 0 and never exceed total - maintenance - GPUs held by
-// real reservations on that listing.
+// the results-count line.
+//
+// DRIFT IS BY DESIGN, AND BOUNDED: a tick moves exactly one GPU between
+// "free" and "held by outside demand", so the visible count drifts ±1 per
+// tick (e.g. RTX 4090 8 → 9 of 12 free with no bookings at all). The bound
+// is:
+//   0 ≤ available ≤ total − maintenance − GPUs held by live reservations
+// The +1 branch can only climb back to maxFreeGpus() — never above what
+// the listing actually has — and the −1 branch only ever takes a free GPU,
+// so a tick can never release a GPU held by a real reservation, and
+// available can never go below 0. The regression suite runs thousands of
+// random ticks interleaved with bookings and cancels and asserts the bound
+// holds after every single tick.
 
 export function bookedGpus(state, listingId) {
   return state.reservations
@@ -526,6 +536,19 @@ export function dayFreeGpus(state, listing, dateIso) {
       && !reservationDates(r).includes(dateIso))
     .reduce((s, r) => s + r.gpus, 0);
   return Math.max(0, listing.available + notOverlapping);
+}
+
+// Calendar day label, e.g. "Dec 6" for 2026-12-06. Parsed from the ISO
+// string, never through Date/toLocaleDateString: formatting a UTC-midnight
+// date in the local timezone renders the PREVIOUS day in the Americas
+// (midnight UTC is 7pm the day before in Toronto), so the button labelled
+// "Dec 5" actually booked Dec 6. The label must equal the booked date.
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function calendarDayLabel(dateIso) {
+  const parts = dateIso.split('-');
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  return `${MONTH_ABBR[m - 1]} ${d}`;
 }
 
 export function calendarDays(state, listing, startIso, n = 14) {

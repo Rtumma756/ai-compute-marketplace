@@ -33,16 +33,22 @@ Standing rules + proven-good list + regression gate. No fix or update ships unle
 - **Escrow (prepared, NOT connected)**: state machine none → held → released | refunded, append-only ledger, tested with `paymentsConnected: true`. In the demo `paymentsConnected` is false and every hold is refused with the activation pointer (docs/STRIPE-ACTIVATION.md). No real money moves.
 - **Backend-ready data layer**: the app talks to the store (`store.js`), never localStorage directly; v1 states migrate in place (reservations kept, providers/escrow added). Supabase schema in `supabase/schema.sql` (accounts, providers, provider_uptime, listings, bookings, reviews, payments) mirrors the store exactly; activation is a config change, not a rewrite.
 
+## Proven-good list (Dec 4 fix round, verified Dec 4, 2026)
+
+- **Mouse-drag swipe works.** The stepper moved from touch-only handlers to unified Pointer Events (same pattern as CRM/HCM): mouse drag and real touch swipe share one path, drags starting on text fields/inputs never navigate, short drags (<60px) don't navigate, a real tap on Next/Back/dots still works after a drag (positional click filter — a drag-end click >30px from pointerdown is ignored), and `touch-action: pan-y` keeps vertical scrolling working. Verified headless at 390px and 1280px.
+- **Calendar day labels equal the booked date.** Labels are parsed from the ISO date string (`calendarDayLabel` in lib.js), never through `Date`/`toLocaleDateString` — formatting a UTC-midnight date in local time rendered the previous day in Toronto, so the button labelled "Dec 5" booked Dec 6. Regression tests assert label == date for the first three days and all 14 days; headless check reads the label off the live calendar buttons.
+- **Ranked offers re-derive from live state.** After any booking, cancellation, confirmation, pause or price change, the ranked list re-renders from current state (previously it only rendered when Run was clicked, so a listing booked to 0 free kept showing "4 of 8 free"). Verified headless: booking NorthStack H100 to 0 drops it from 5 offers to 4; cancelling brings it back. Reset also clears the saved job, so a later booking can't resurrect stale results.
+- **Live tick drift is bounded (checked, not changed).** Each tick moves exactly one GPU between free and externally reserved, so counts drift ±1 (e.g. RTX 4090 8 → 9 of 12 free with no bookings) — by design. The bound `0 ≤ available ≤ total − maintenance − GPUs held by live reservations` is documented in lib.js and proven by property tests: 1,000 random ticks plus 300 ticks interleaved with bookings/cancels never break it; a tick can never release a GPU held by a real reservation.
+
 ## Known gaps (not bugs — recorded, not hidden)
 
-- **Mouse-drag swipe does not work.** The stepper listens for touch events only (v1); CRM/HCM moved to unified Pointer Events on Dec 4, ComputeGrid has not. Real touch swipe works (verified by CDP touch + phone). Fixing it is a small follow-up, not part of 2.0.
 - **The tick is a simulation.** Real provider heartbeats need the Supabase backend (Phase A.4 is schema + interface only; no project exists).
 - **No real payments.** Stripe is not connected; the user's Stripe account is not onboarded (his step).
 
 ## Regression suite
 
-`node tests/regression.mjs` — 153 checks, all pure-logic (lib.js + store.js). Run: `node tests/regression.mjs`.
-`node tests/verify-live.mjs` — 46 headless browser checks at 390px + 1280px (local static server, or `BASE_URL=<live> node tests/verify-live.mjs` for the live site). Desktop runs in a fresh browser launch, not a second context — the shared network state flakes the proxy tunnel (ERR_TUNNEL_CONNECTION_FAILED) even though the relay itself is fine.
+`node tests/regression.mjs` — 167 checks, all pure-logic (lib.js + store.js). Run: `node tests/regression.mjs`.
+`node tests/verify-live.mjs` — 58 headless browser checks at 390px + 1280px (local static server, or `BASE_URL=<live> node tests/verify-live.mjs` for the live site). Desktop runs in a fresh browser launch, not a second context — the shared network state flakes the proxy tunnel (ERR_TUNNEL_CONNECTION_FAILED) even though the relay itself is fine.
 
 PHONE items (verified on the user's phone, never from desktop):
 - Swipe between the 3 steps; 390px layout with no overflow; tap flows (filter → match → reserve → confirm → bookings badge); the new panels (match results, verification, calendar) on a real phone.
@@ -52,3 +58,4 @@ PHONE items (verified on the user's phone, never from desktop):
 Suite green on Dec 4, 2026: **67 passed, 0 failed** before first deploy.
 Fix round Dec 4, 2026 (6 bugs from the live tap-through): **90 passed, 0 failed**, plus 22/22 headless browser checks at 390px (demo totals, provider confirm/start on another provider's listing, usage tick, two-tap reset, no horizontal overflow).
 2.0 Dec 4, 2026: **153 passed, 0 failed** (regression) + **46 passed, 0 failed** (headless live, local AND production: matching, verification, calendar, tick, escrow-not-connected, lifecycle, reset, 390px + 1280px, no console errors). Deployment `dpl_2x3wRJS45RFKhyvmn4eddUkArnar`, byte-verified live.
+Fix round Dec 4, 2026 (4 items from the 2.0 live acceptance test: mouse-drag swipe, calendar labels one day behind, ranked offers going stale after a booking, tick-drift bound check): **167 passed, 0 failed** (regression) + **58 passed, 0 failed** (headless live, local AND production).
