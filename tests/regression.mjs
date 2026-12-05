@@ -11,6 +11,7 @@ import {
   seedProviders, getProvider, isProviderVerified, verificationLabel, uptime30d,
   rankJobOffers, bookedGpus, maxFreeGpus, availabilityTick, gpuStatusLine,
   reservationSpanDays, reservationDates, dayFreeGpus, calendarDays, calendarDayLabel, validateBookingDates,
+  formatShortDate, uptimeBarHeight, uptimeMin,
   createEscrowHold, releaseEscrow, refundEscrow, migrateState,
 } from '../lib.js';
 import { createStore, createMemoryAdapter, resolveAdapterConfig, fetchRuntimeConfig, createAppStore } from '../store.js';
@@ -869,6 +870,55 @@ check('webhook with a valid signature + service key stores the status in Supabas
     globalThis.fetch = origFetch;
   }
 })());
+
+console.log('== Dec 5 benchmark: every figure computed, every bar labelled, no clipped dates ==');
+// The DocketCA "Matter financial intelligence" dashboard is the quality
+// bar for ALL builds (user, Dec 5, 2026): clean hierarchy, every label
+// legible at 390px, every figure computed from the underlying data, a
+// visible value on every bar/segment, axes with units, smooth transitions.
+check('formatShortDate 2027-01-31 -> Jan 31, 2027', formatShortDate('2027-01-31') === 'Jan 31, 2027');
+check('formatShortDate 2026-12-04 -> Dec 4, 2026', formatShortDate('2026-12-04') === 'Dec 4, 2026');
+check('formatShortDate 2027-02-28 -> Feb 28, 2027', formatShortDate('2027-02-28') === 'Feb 28, 2027');
+check('formatShortDate never emits an ISO date', !/\d{4}-\d{2}-\d{2}/.test(formatShortDate('2027-03-31')));
+// Uptime bars: 96–100% maps onto 4–30px inside the 34px strip — a 100%
+// day used to render 48px and overlap the row above the chart.
+check('uptimeBarHeight(100) = 30 (fits the 34px strip)', uptimeBarHeight(100) === 30);
+check('uptimeBarHeight(99.98) = 30', uptimeBarHeight(99.98) === 30);
+check('uptimeBarHeight(99.9) = 29', uptimeBarHeight(99.9) === 29);
+check('uptimeBarHeight(97.1) = 8 (Flexential dip day stays visible)', uptimeBarHeight(97.1) === 8);
+check('uptimeBarHeight(96) = 4 (floor)', uptimeBarHeight(96) === 4);
+check('uptimeBarHeight never exceeds 30 for 90–100%', (() => { for (let v = 90; v <= 100; v += 0.1) if (uptimeBarHeight(v) > 30) return false; return true; })());
+check('uptimeBarHeight is non-decreasing', (() => { let prev = -1; for (let v = 90; v <= 100; v += 0.1) { const h = uptimeBarHeight(v); if (h < prev) return false; prev = h; } return true; })());
+const eqHist = seedProviders().find((p) => p.name === 'Equinix').uptimeHistory;
+const flexHist = seedProviders().find((p) => p.name === 'Flexential').uptimeHistory;
+check('uptimeMin Equinix is 99.6 (the 0.4 dip day)', uptimeMin(eqHist) === 99.6);
+check('uptimeMin Flexential is 97.1 (the 2.9 incident day)', uptimeMin(flexHist) === 97.1);
+check('uptimeMin of empty history is null', uptimeMin([]) === null);
+// Demo strip frame 3: the old "Usage 62% · 15 of 24 hrs used" was a
+// hard-coded literal that showed 62% next to a real booking at 0.0%.
+// Frame 3 is now derived from the live reservations (or the computed
+// catalogue price when there is no booking yet).
+const noBookFrames = demoFrames(seedListings());
+check('frame 3 with no bookings is still an example', noBookFrames[2].lines[0][1].includes('Example') && noBookFrames[2].caption.includes('example'));
+check('frame 3 example total is the computed cheapest-H100 price', noBookFrames[2].lines[0][1].includes('$216.00'));
+check('no demo frame contains the old hard-coded 62%', !JSON.stringify(noBookFrames).includes('62%'));
+check('no demo frame uses a real-looking reservation id', !/R\d{4}/.test(JSON.stringify(noBookFrames)));
+const stB = seedState();
+const resB = createReservation(stB, 'L1', 1, 24, TODAY).reservation; // pending, $57.60
+const pendFrames = demoFrames(seedListings(), stB.reservations, Date.now());
+check('frame 3 with a pending booking shows its real status', pendFrames[2].lines[0][1].includes('pending'));
+check('frame 3 with a pending booking shows its real total', pendFrames[2].lines[1][1].includes('$57.60'));
+check('frame 3 with a pending booking uses no reservation id', !/R\d{4}/.test(JSON.stringify(pendFrames)));
+transitionReservation(stB, resB.id, 'confirmed');
+transitionReservation(stB, resB.id, 'active');
+const startedAt = Date.parse('2026-12-05T12:00:00.000Z');
+stB.reservations[0].startedAt = new Date(startedAt).toISOString();
+const activeFrames = demoFrames(seedListings(), stB.reservations, startedAt + 12 * 3600_000);
+check('frame 3 with an active booking shows the real usage label', activeFrames[2].lines[1][1] === '50.0% · 12h 0m used of 24h');
+check('frame 3 active bar equals the real usage pct (50)', activeFrames[2].lines[1][2] === 50);
+check('frame 3 active caption says live booking', activeFrames[2].caption.includes('your live booking'));
+const justStartedFrames = demoFrames(seedListings(), stB.reservations, startedAt + 30_000);
+check('frame 3 just-started booking shows 0.0% (agrees with My bookings)', justStartedFrames[2].lines[1][1] === '0.0% · 30s used of 24h');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -10,7 +10,8 @@ import {
   setListingPaused, setListingPrice, usageProgress, usageLabel, totals, demoFrames,
   getProvider, isProviderVerified, verificationLabel, uptime30d,
   rankJobOffers, availabilityTick, gpuStatusLine,
-  calendarDays, calendarDayLabel, validateBookingDates,
+  calendarDays, calendarDayLabel, validateBookingDates, formatShortDate,
+  uptimeBarHeight, uptimeMin,
   createEscrowHold, releaseEscrow, refundEscrow,
 } from './lib.js';
 import { createAppStore } from './store.js';
@@ -118,7 +119,7 @@ document.addEventListener('click', (e) => {
 // real-looking reservation id.
 let demoIdx = 0;
 function renderDemo() {
-  const frames = demoFrames(state.listings);
+  const frames = demoFrames(state.listings, state.reservations, Date.now());
   const d = frames[demoIdx % frames.length];
   $('#demoScreen').innerHTML = d.lines.map(([ic, text, w]) =>
     `<div class="demo-line"><span class="ic">${ic}</span><span>${text}</span><span class="bar"><i style="--w:${w}%"></i></span></div>`).join('');
@@ -174,6 +175,7 @@ function renderListings() {
         <span class="pill">${l.vramGb} GB VRAM</span>
         <span class="pill">${l.interconnect}</span>
         <span class="pill">★ ${l.rating.toFixed(1)}</span>
+        ${l.maintenance ? `<span class="pill amber">${l.maintenance} in maintenance</span>` : ''}
         <span class="pill ${verified ? 'green' : 'amber'}">${verified ? '✓ Verified' : '⏳ Verification pending'}</span>
         <span class="pill"><span class="health-dot ${health}">●</span> ${health === 'healthy' ? 'Healthy' : health === 'degraded' ? 'Degraded' : 'Check pending'}</span>
         ${p && p.benchmarkScore != null ? `<span class="pill">Bench ${p.benchmarkScore}</span>` : ''}
@@ -181,7 +183,7 @@ function renderListings() {
         ${!isWindowOpen(l, today) ? '<span class="pill red">Window closed</span>' : ''}
       </div>
       <div class="card-foot">
-        <span class="uptime">${gpuStatusLine(l, state)} · uptime ${l.uptimePct}% · till ${l.windowEnd}</span>
+        <span class="uptime">uptime ${l.uptimePct}% · till ${formatShortDate(l.windowEnd)}</span>
         <button class="btn small" data-reserve="${l.id}" ${open ? '' : 'disabled'}>${open ? 'Reserve' : 'Unavailable'}</button>
       </div>
     </article>`;
@@ -292,8 +294,15 @@ function verificationPanel(l) {
   if (!p) return '';
   const verified = isProviderVerified(p);
   const up30 = uptime30d(p);
+  const upMin = uptimeMin(p.uptimeHistory);
+  // Bar heights are scaled to the 34px strip (uptimeBarHeight, lib.js):
+  // the old (v − 96) × 12 scale made a 100% day 48px tall, so every bar
+  // poked out of the strip and overlapped the "Uptime · 30 days" row.
+  // The axis row under the bars gives the chart its units and endpoints —
+  // 30 daily values are unreadable one by one at 390px, so the low and
+  // the 30-day average carry the numbers, with a per-bar title tooltip.
   const bars = p.uptimeHistory.map((v) => {
-    const h = Math.max(8, Math.round((v - 96) * 12));
+    const h = uptimeBarHeight(v);
     const cls = v >= 99.9 ? 'ok' : v >= 99 ? 'warn' : 'bad';
     return `<i class="${cls}" style="height:${h}px" title="${v}%"></i>`;
   }).join('');
@@ -305,6 +314,7 @@ function verificationPanel(l) {
     <div class="verif-note">${p.healthNote}</div>
     <div class="verif-row"><span>Uptime · 30 days</span><b>${up30 != null ? up30 + '%' : '—'}</b></div>
     <div class="uptime-bars">${bars}</div>
+    <div class="uptime-axis"><span>30 days ago</span><span>low ${upMin != null ? upMin + '%' : '—'} · avg ${up30 != null ? up30 + '%' : '—'}</span><span>today</span></div>
     <div class="verif-row"><span>Reviews</span><b>★ ${p.rating.toFixed(1)} · ${p.reviewCount} reviews</b></div>
     ${p.reviews.slice(0, 2).map((r) => `<div class="review">“${r.text}” <span>— ${r.author}, ${'★'.repeat(r.rating)}</span></div>`).join('')}
   </div>`;
@@ -341,7 +351,7 @@ function renderBookingSheet(l) {
       <div class="spec"><span>Interconnect</span><b>${l.interconnect}</b></div>
       <div class="spec"><span>Storage</span><b>${l.storageTb} TB NVMe</b></div>
       <div class="spec"><span>Network</span><b>${l.networkGbps} Gbps</b></div>
-      <div class="spec"><span>Available</span><b>${l.windowStart} → ${l.windowEnd}</b></div>
+      <div class="spec"><span>Available</span><b>${formatShortDate(l.windowStart)} → ${formatShortDate(l.windowEnd)}</b></div>
       <div class="spec"><span>Rate</span><b>${formatPerGpuHour(l.priceCents)}</b></div>
     </div>
     <div class="stepper-row"><label>GPUs</label><div class="stepper-ctl">

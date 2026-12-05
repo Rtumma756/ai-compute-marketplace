@@ -5,7 +5,9 @@
 // the VM egress proxy via HCM's proxy-relay (same pattern as hcm-verify.js).
 // Timezone America/Toronto so seed dates read correctly.
 // Covers: v1 flows (browse/filter/book/confirm/start/complete/reset) plus
-// 2.0 (matching, verification, calendar, tick, escrow-not-connected).
+// 2.0 (matching, verification, calendar, tick, escrow-not-connected) plus
+// the Dec 5 benchmark round (section 13: live-derived demo strip, uptime
+// bars + axis, no clipped labels at 390px, sheet slide + tab fade).
 // NOT verified here and owed to the user's phone: a real finger swipe and
 // a real-phone eyeball of the new panels.
 import { createRequire } from 'node:module';
@@ -317,6 +319,97 @@ try {
   check('9a reset clears the bookings badge', (await page.locator('#bookingsBadge').isVisible()) === false);
   check('9b reset restores 10 listings', (await page.locator('#listings .card').count()) === 10);
   check('9c match results cleared by reset', (await page.locator('#matchResults .match-card').count()) === 0);
+
+  // ---- 13. Dec 5 benchmark: every figure computed, every bar labelled,
+  // no clipped labels at 390px, smooth transitions ----
+  // The Model select's default option used to read "Custom — set size
+  // below" and rendered truncated ("Custom — set size be…") at 390px.
+  check('13a model select default label is short enough to show in full', (await page.locator('#jobModel').evaluate((el) => el.options[0].text)) === 'Custom size');
+  // The card foot used to wrap to two lines with a dangling ISO date
+  // ("…till 2027-01-31"). Now one line, formatted date.
+  const foot1 = page.locator('#listings .card[data-id="L1"] .card-foot .uptime');
+  check('13b card foot is a single line with a formatted date', (await foot1.innerText()).includes('till Jan 31, 2027') && (await foot1.evaluate((el) => el.getBoundingClientRect().height)) <= 20, await foot1.innerText());
+  // Uptime bars: heights must fit the 34px strip, and the axis must carry
+  // the numbers (low/avg with units) — the old bars were up to 48px tall
+  // and overlapped the row above the chart, with no axis at all.
+  await page.locator('#listings .card[data-id="L1"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  const bars = await page.evaluate(() => {
+    const wrap = document.querySelector('.uptime-bars');
+    const hs = [...wrap.querySelectorAll('i')].map((b) => Math.round(b.getBoundingClientRect().height));
+    return { wrapH: Math.round(wrap.getBoundingClientRect().height), max: Math.max(...hs), n: hs.length };
+  });
+  check('13c uptime bars fit inside the 34px strip (30 bars)', bars.wrapH === 34 && bars.max <= 34 && bars.n === 30, JSON.stringify(bars));
+  const axisText = await page.locator('.uptime-axis').innerText();
+  check('13d uptime axis shows endpoints + low/avg with units', axisText.includes('30 days ago') && axisText.includes('today') && /low 9\d\.\d+% · avg 9\d\.\d+%/.test(axisText), axisText);
+  const sheetText13 = await page.locator('#sheetBody').innerText();
+  check('13e Available cell shows a formatted date, not ISO', sheetText13.includes('Dec 4, 2026') && sheetText13.includes('Jan 31, 2027') && !sheetText13.includes('2026-12-04'), sheetText13.slice(0, 200));
+  // The sheet must actually slide in — poll for a mid-transition frame.
+  // (The old display:none swap popped it in with no animation at all.)
+  // A fixed 110ms sample does not work here: this headless VM takes
+  // ~1.5s to start the transition after the class change (first layout
+  // of the newly visible sheet in software rendering), so poll until the
+  // sheet passes through a top strictly between closed and settled. A pop
+  // would jump straight from closed to settled with no intermediate top.
+  // The sheet must actually slide in — sample its top on every frame
+  // while it opens. (The old display:none swap popped it in with no
+  // animation at all.) The sampler runs inside the page at ~16ms so it
+  // catches intermediate frames of the 300ms slide; polling from Node is
+  // too slow — the first Node-side sample already saw it settled.
+  await page.locator('#sheetClose').click();
+  await sleep(500);
+  const closedTop = await page.locator('#bookingSheet').evaluate((el) => el.getBoundingClientRect().top);
+  const sampler = page.evaluate(async () => {
+    const el = document.querySelector('#bookingSheet');
+    const tops = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < 2000) {
+      tops.push(Math.round(el.getBoundingClientRect().top));
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    return tops;
+  });
+  await sleep(50); // let the sampler start before the click
+  await page.locator('#listings .card[data-id="L1"]').click();
+  const tops = await sampler;
+  const finalTop = tops[tops.length - 1];
+  const midTop = tops.find((t) => t < closedTop && t > finalTop);
+  check('13f booking sheet slides in (a mid-transition top is observed)', midTop !== undefined && finalTop < closedTop, `closed=${Math.round(closedTop)} mid=${midTop} final=${finalTop} tops=${tops.join(',')}`);
+  await page.locator('#sheetClose').click();
+  await sleep(400);
+  // Tab switches fade in.
+  await page.locator('.tab[data-tab="provider"]').click();
+  check('13g provider view fades in on tab switch', (await page.locator('#providerView').evaluate((el) => getComputedStyle(el).animationName)) === 'viewIn');
+  // Demo strip frame 3 is live-derived. After the reset there are no
+  // bookings: a full rotation must never show the old hard-coded 62%,
+  // and the example frame must appear. Then a real active booking must
+  // show its real usage in the strip.
+  await page.locator('.tab[data-tab="find"]').click();
+  const seenCaptions = new Set();
+  let sawExample = false, saw62 = false;
+  for (let i = 0; i < 30; i++) {
+    const cap = await page.locator('#demoCaption').innerText().catch(() => '');
+    const scr = await page.locator('#demoScreen').innerText().catch(() => '');
+    seenCaptions.add(cap);
+    if (cap.includes('example booking, live price')) sawExample = true;
+    if (scr.includes('62%')) saw62 = true;
+    await sleep(400);
+  }
+  check('13h demo strip rotates through the example frame with no bookings', sawExample, [...seenCaptions].join(' | '));
+  check('13i demo strip never shows the old hard-coded 62% anywhere in a full rotation', !saw62);
+  await page.locator('#listings .card[data-id="L5"]').click();
+  await page.waitForSelector('#bookingSheet.open', { timeout: 5000 });
+  await page.locator('#confirmReserve').click();
+  await sleep(400);
+  await page.locator('.tab[data-tab="provider"]').click();
+  await page.locator('[data-confirm="R0001"]').click();
+  await sleep(300);
+  await page.locator('[data-start="R0001"]').click();
+  await sleep(300);
+  await page.locator('.tab[data-tab="find"]').click();
+  const liveStrip = await waitForText(page, '#demoCaption', 'your live booking', 15000);
+  const stripText = await page.locator('#demoScreen').innerText();
+  check('13j demo strip shows the real active booking (live usage, no 62%)', liveStrip && stripText.includes('used of 24h') && !stripText.includes('62%'), stripText.slice(0, 200));
 
   // ---- 12. Backend wiring (LIVE only: the local static server has no functions) ----
   // Runs here, before section 10 closes the first browser. The checks run

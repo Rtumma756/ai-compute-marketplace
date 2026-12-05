@@ -230,12 +230,15 @@ export function totals(state) {
   };
 }
 
-// --- how-it-works demo strip (EXAMPLE data, always computed from the live catalogue) ---
-// Every number in the strip is derived from the listings passed in — never
-// hard-coded — so the example total and free-GPU count can never disagree
-// with the catalogue. The third frame is explicitly labelled an example and
-// never uses a real-looking reservation id (R0001 etc.), so it cannot be
-// mistaken for, or collide with, a real reservation.
+// --- how-it-works demo strip (EXAMPLE data, always computed from live state) ---
+// Every number in the strip is derived from the listings and reservations
+// passed in — never hard-coded — so the example total and free-GPU count
+// can never disagree with the catalogue, and the usage frame can never
+// disagree with the user's real bookings. The third frame is explicitly
+// labelled an example when there is no booking yet, and shows the real
+// booking (status + usage) once one exists; it never uses a real-looking
+// reservation id (R0001 etc.), so it cannot be mistaken for, or collide
+// with, a real reservation.
 // ===========================================================================
 // ComputeGrid 2.0 — providers & verification, smarter matching, live
 // availability, booking calendar, escrow (prepared, not connected), and the
@@ -551,6 +554,31 @@ export function calendarDayLabel(dateIso) {
   return `${MONTH_ABBR[m - 1]} ${d}`;
 }
 
+// Short human date, e.g. "Jan 31, 2027" for 2027-01-31. Parsed from the
+// ISO string, never through Date/toLocaleDateString (same trap as
+// calendarDayLabel). Used wherever a date sits in a cramped line — the
+// listing-card foot and the booking sheet's Available cell — so it wraps
+// at word boundaries, never mid-date like "2027-01-" / "31".
+export function formatShortDate(dateIso) {
+  const parts = dateIso.split('-');
+  return `${MONTH_ABBR[Number(parts[1]) - 1]} ${Number(parts[2])}, ${parts[0]}`;
+}
+
+// Uptime bar height (px) for a daily uptime value. The 30-day bars live in
+// a 34px-tall strip, so the scale maps 96–100% onto 4–30px: a 100% day
+// fills the strip without ever overflowing it (the old formula
+// (v − 96) × 12 gave 48px for 100% and every bar poked out of the strip
+// and overlapped the "Uptime · 30 days" row above it). Values below 96%
+// clamp to the 4px floor so a bad day is still visible.
+export function uptimeBarHeight(v) {
+  return Math.max(4, Math.round(((v - 96) / 4) * 30));
+}
+
+export function uptimeMin(history) {
+  if (!Array.isArray(history) || !history.length) return null;
+  return Math.min(...history);
+}
+
 export function calendarDays(state, listing, startIso, n = 14) {
   const out = [];
   const d = new Date(`${startIso}T00:00:00Z`);
@@ -666,15 +694,51 @@ export function migrateState(raw) {
   };
 }
 
-export function demoFrames(listings) {
+export function demoFrames(listings, reservations = [], nowMs = Date.now()) {
   const h100 = listings.filter((l) => l.gpu === 'H100 80GB' && l.priceCents <= 250);
   const pool = h100.length ? h100 : listings;
   const cheapest = pool.reduce((a, b) => (a.priceCents <= b.priceCents ? a : b));
   const free = h100.reduce((s, l) => s + l.available, 0);
   const total = computeTotalCents(4, 24, cheapest.priceCents);
+  // Frame 3 is live-derived, never a hard-coded showcase number: the old
+  // "Usage 62% · 15 of 24 hrs used" was a literal that kept showing 62%
+  // even next to a real active booking sitting at 0.0%. With a live
+  // booking it shows that booking's real status and usage (same
+  // usageLabel as the My bookings tab); with none it shows the example
+  // booking at the computed catalogue price. No reservation id appears
+  // here — the strip never uses a real-looking id, example or not.
+  const live = (reservations || []).find((r) => r.status === 'active')
+    || (reservations || [])[0];
+  let frame3;
+  if (live && live.status === 'active') {
+    const pct = Math.round(usageProgress(live, nowMs) * 100);
+    frame3 = {
+      lines: [
+        ['📈', `${live.gpu} · ${live.gpus} GPU${live.gpus > 1 ? 's' : ''} · ${live.hours}h — active`, pct],
+        ['⏱️', usageLabel(live, nowMs), pct],
+      ],
+      caption: '3 · Track usage — your live booking, right now',
+    };
+  } else if (live) {
+    frame3 = {
+      lines: [
+        ['📈', `${live.gpu} · ${live.gpus} GPU${live.gpus > 1 ? 's' : ''} · ${live.hours}h — ${live.status}`, 0],
+        ['💲', `Total ${formatMoney(live.totalCents)} · ${formatPerGpuHour(live.priceCents)}`, 100],
+      ],
+      caption: '3 · Track usage — your latest booking',
+    };
+  } else {
+    frame3 = {
+      lines: [
+        ['📈', `Example booking — 4 × ${cheapest.gpu} · 24h · ${formatMoney(total)}`, 100],
+        ['⏱️', 'No bookings yet — reserve above to track usage here', 0],
+      ],
+      caption: '3 · Track usage — example booking, live price',
+    };
+  }
   return [
     { lines: [['🔍', 'Search: H100 · Toronto · under $2.50', 72], ['✅', `${h100.length} listings match — ${free} GPUs free`, 100]], caption: '1 · Find capacity — filter by GPU, region and price' },
     { lines: [['⚡', 'Reserve 4 × H100 · 24 hrs', 55], ['💲', `Total ${formatMoney(total)} — request sent`, 100]], caption: '2 · Book it — exact price before you reserve' },
-    { lines: [['📈', 'Example booking — confirmed', 80], ['⏱️', 'Usage 62% · 15 of 24 hrs used', 62]], caption: '3 · Track usage — example status and spend, live' },
+    frame3,
   ];
 }

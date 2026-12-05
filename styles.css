@@ -62,7 +62,11 @@ header.top { display: flex; align-items: center; justify-content: space-between;
 @keyframes barGrow { from { width: 0; } to { width: var(--w, 60%); } }
 .demo-caption { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
 
-/* tabs */
+/* tabs — views fade/slide in instead of swapping instantly (benchmark:
+   smooth transitions between screens and states). The animation replays
+   each time a view's display toggles from none back to block. */
+#findView, #bookingsView, #providerView { animation: viewIn .25s ease; }
+@keyframes viewIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .tabs { display: flex; gap: 8px; margin: 18px 0 12px; }
 .tab { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 9px 4px; font-size: 13px; font-weight: 700; color: var(--muted); }
 .tab.on { background: var(--accent); color: #06210f; border-color: var(--accent); }
@@ -127,16 +131,20 @@ header.top { display: flex; align-items: center; justify-content: space-between;
 .price-edit { display: flex; gap: 6px; align-items: center; margin-top: 10px; }
 .price-edit input { width: 86px; background: #0a0f1e; border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; font-size: 13px; }
 
-/* sheet (detail + booking) */
-.sheet-backdrop { position: fixed; inset: 0; background: rgba(2,5,12,.72); z-index: 40; display: none; }
-.sheet-backdrop.open { display: block; }
+/* sheet (detail + booking) — slides up, backdrop fades.
+   The old display:none → display:block swap happened in the same frame
+   as the transform change, so the .3s slide never ran and the sheet
+   popped in. visibility keeps the closed sheet out of the tab order and
+   click path while letting the transition actually run. */
+.sheet-backdrop { position: fixed; inset: 0; background: rgba(2,5,12,.72); z-index: 40; visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s; }
+.sheet-backdrop.open { visibility: visible; opacity: 1; transition: opacity .3s ease; }
 .sheet {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; max-width: 480px; margin: 0 auto;
   background: var(--card); border: 1px solid var(--line); border-bottom: none;
   border-radius: 18px 18px 0 0; padding: 16px 16px 26px; max-height: 88vh; overflow-y: auto;
-  transform: translateY(105%); transition: transform .3s ease; display: none;
+  transform: translateY(105%); transition: transform .3s ease, visibility 0s .3s; visibility: hidden;
 }
-.sheet.open { display: block; transform: translateY(0); }
+.sheet.open { visibility: visible; transform: translateY(0); transition: transform .3s ease; }
 .sheet h2 { font-size: 19px; }
 .sheet .meta { margin: 6px 0 10px; }
 .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
@@ -186,6 +194,11 @@ header.top { display: flex; align-items: center; justify-content: space-between;
 .verif-note { font-size: 12px; color: var(--muted); margin: 1px 0 4px; }
 .uptime-bars { display: flex; align-items: flex-end; gap: 2px; height: 34px; margin: 4px 0 8px; }
 .uptime-bars i { flex: 1; border-radius: 2px; background: var(--accent); min-height: 4px; }
+/* Axis for the 30-day uptime chart: endpoints + the low/average values
+   with units. Thirty daily values can't each carry a legible label at
+   390px, so the axis carries the numbers (per-bar values stay in the
+   title tooltip). */
+.uptime-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); margin: -4px 0 8px; }
 .uptime-bars i.warn { background: var(--amber); }
 .uptime-bars i.bad { background: var(--red); }
 .review { font-size: 12.5px; color: #c9d4ea; border-top: 1px solid var(--line); padding-top: 7px; margin-top: 7px; }
