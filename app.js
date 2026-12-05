@@ -13,14 +13,20 @@ import {
   calendarDays, calendarDayLabel, validateBookingDates,
   createEscrowHold, releaseEscrow, refundEscrow,
 } from './lib.js';
-import { createBrowserStore } from './store.js';
+import { createAppStore } from './store.js';
 
 const $ = (s) => document.querySelector(s);
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 // --- state ---------------------------------------------------------------
-const store = createBrowserStore();
-let state = store.load();
+// Boot is async: /api/config decides the adapter — Supabase when the keys
+// are set in Vercel, localStorage otherwise (see store.js createAppStore).
+// Top-level await is fine in this module script. With no backend
+// configured the config fetch fails fast and the app runs exactly as
+// before: same seed, same flows, no errors.
+const store = await createAppStore();
+let state = await store.load();
+if (store.fallback) toast('Backend unreachable — running on this device only.');
 function save() { store.save(); }
 
 // --- toast -----------------------------------------------------------------
@@ -546,7 +552,7 @@ function renderEscrowSection() {
 // and left reservations, badge and listing changes in place.
 let resetArmed = false;
 let resetArmTimer = null;
-$('#resetDemo').addEventListener('click', () => {
+$('#resetDemo').addEventListener('click', async () => {
   const btn = $('#resetDemo');
   if (!resetArmed) {
     resetArmed = true;
@@ -564,7 +570,7 @@ $('#resetDemo').addEventListener('click', () => {
   resetArmed = false;
   btn.textContent = 'Reset demo';
   btn.classList.remove('armed');
-  state = store.reset();
+  state = await store.reset(); // async when the backend adapter is active
   $('#matchResults').innerHTML = '';
   lastJob = null; // otherwise the next booking would resurrect the old job's results via refreshMatchResults
   // Restore the pristine view too: clear filters so the seed catalogue shows.
@@ -586,15 +592,24 @@ $('#resetDemo').addEventListener('click', () => {
 // outside demand. The label always says "simulated" until a real backend
 // exists — see the footer. The tick never breaks a booking: it stays inside
 // [0, total - maintenance - GPUs held by real reservations].
+// With the Supabase adapter active the simulated tick is OFF (the data
+// layer forbids the random walk once a backend exists — real provider
+// heartbeats replace it; docs/DATA-LAYER.md). Counts then reflect the
+// shared catalogue as last synced, and the label says so.
 function updateLiveLine() {
   const el = $('#liveLine');
   if (!el) return;
+  if (store.adapterName === 'supabase') {
+    el.innerHTML = '● Live availability — <b>shared catalogue</b> · counts from the last sync (provider heartbeats not wired yet)';
+    return;
+  }
   const ago = state.lastLiveTick
     ? Math.max(0, Math.round((Date.now() - new Date(state.lastLiveTick).getTime()) / 1000))
     : null;
   el.innerHTML = `● Live availability — <b>simulated demo data</b> · updated ${ago == null || ago < 5 ? 'just now' : ago + 's ago'}`;
 }
 setInterval(() => {
+  if (store.adapterName === 'supabase') return; // no simulated tick on a real backend
   const change = availabilityTick(state);
   if (!change) return;
   save();

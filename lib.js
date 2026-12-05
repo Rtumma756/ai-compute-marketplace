@@ -590,20 +590,26 @@ export function validateBookingDates(state, listing, gpus, hours, startDate, tod
 // the activation pointer — no real money ever moves. Tests exercise the
 // machine with paymentsConnected: true.
 
-export function createEscrowHold(state, reservationId) {
+export function createEscrowHold(state, reservationId, opts = {}) {
   const r = state.reservations.find((x) => x.id === reservationId);
   if (!r) return { error: 'Reservation not found.' };
   if (!state.paymentsConnected) {
     return { error: 'Payments are not connected — finish Stripe onboarding to take holds (see docs/STRIPE-ACTIVATION.md).' };
   }
   if (r.paymentStatus !== 'none') return { error: `A hold already exists for this reservation (${r.paymentStatus}).` };
+  // opts.paymentIntentId: the Stripe PaymentIntent id (pi_…) once the
+  // server hold exists. Recorded on the ledger entry and the reservation
+  // so release/refund can target the same intent. Absent in the demo
+  // (no Stripe yet) — the entry simply has no paymentIntentId.
   const entry = {
     id: `E${String(state.escrowLedger.length + 1).padStart(4, '0')}`,
     reservationId, kind: 'hold', amountCents: r.totalCents, status: 'held',
     createdAt: new Date().toISOString(), note: 'Hold placed at booking — released on completion.',
+    ...(opts.paymentIntentId ? { paymentIntentId: opts.paymentIntentId } : {}),
   };
   state.escrowLedger.push(entry);
   r.paymentStatus = 'held';
+  if (opts.paymentIntentId) r.paymentIntentId = opts.paymentIntentId;
   return { ok: true, entry };
 }
 

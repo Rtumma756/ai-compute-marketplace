@@ -13,7 +13,16 @@ import {
   reservationSpanDays, reservationDates, dayFreeGpus, calendarDays, calendarDayLabel, validateBookingDates,
   createEscrowHold, releaseEscrow, refundEscrow, migrateState,
 } from '../lib.js';
-import { createStore, createMemoryAdapter } from '../store.js';
+import { createStore, createMemoryAdapter, resolveAdapterConfig, fetchRuntimeConfig, createAppStore } from '../store.js';
+import {
+  createSupabaseAdapter, createMemoryMirror,
+  listingToRow, rowToListing, providerToRow, rowToProvider,
+  uptimeRowsFor, uptimeHistoryFromRows, reviewsFor,
+} from '../adapters/supabase.js';
+import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+const require = createRequire(import.meta.url);
+const stripeLib = require('../api/stripe-lib.js');
 
 const TODAY = '2026-12-04';
 let pass = 0, fail = 0;
@@ -463,6 +472,403 @@ check('v1 state migrates in place (keeps reservations, adds providers)', (() => 
 check('migration never carries paymentsConnected over', migrateState({ listings: seedListings(), reservations: [], seq: 1, paymentsConnected: true }).paymentsConnected === false);
 check('migrateState(null) reseeds', migrateState(null).listings.length === 10);
 check('migrateState({}) reseeds', migrateState({}).listings.length === 10);
+
+console.log('== backend wiring: adapter selection + fallback ==');
+check('no config -> localStorage', resolveAdapterConfig(null) === 'localStorage');
+check('empty config -> localStorage', resolveAdapterConfig({}) === 'localStorage');
+check('supabase null -> localStorage', resolveAdapterConfig({ supabase: null }) === 'localStorage');
+check('supabase url only -> localStorage', resolveAdapterConfig({ supabase: { url: 'https://x.supabase.co', anonKey: '' } }) === 'localStorage');
+check('supabase key only -> localStorage', resolveAdapterConfig({ supabase: { url: '', anonKey: 'k' } }) === 'localStorage');
+check('full supabase config -> supabase', resolveAdapterConfig({ supabase: { url: 'https://x.supabase.co', anonKey: 'k' } }) === 'supabase');
+check('fetchRuntimeConfig: 404 -> null (no backend, no error)', await (async () => {
+  const cfg = await fetchRuntimeConfig(async () => ({ ok: false, status: 404 }));
+  return cfg === null;
+})());
+check('fetchRuntimeConfig: throwing fetch -> null', await (async () => {
+  const cfg = await fetchRuntimeConfig(async () => { throw new Error('down'); });
+  return cfg === null;
+})());
+check('fetchRuntimeConfig: ok JSON passes through', await (async () => {
+  const cfg = await fetchRuntimeConfig(async () => ({ ok: true, json: async () => ({ supabase: null, paymentsConnected: false }) }));
+  return cfg && cfg.supabase === null && cfg.paymentsConnected === false;
+})());
+check('createAppStore with no config -> localStorage adapter', await (async () => {
+  const store = await createAppStore(async () => ({ ok: false, status: 404 }));
+  return store.adapterName === 'localStorage' && store.config === null;
+})());
+check('createAppStore with supabase config -> supabase adapter', await (async () => {
+  const store = await createAppStore(async () => ({
+    ok: true,
+    json: async () => ({ supabase: { url: 'https://x.supabase.co', anonKey: 'anon-key' }, stripePublishableKey: null, paymentsConnected: false }),
+  }));
+  return store.adapterName === 'supabase';
+})());
+check('store falls back to localStorage when the backend load throws', (() => {
+  const throwing = { name: 'supabase', load() { throw new Error('boom'); }, save() {}, clear() {} };
+  const store = createStore(throwing);
+  const st = store.load();
+  return store.fallback === true && store.adapterName === 'localStorage' && st.listings.length === 10;
+})());
+check('store load stays sync for sync adapters (suite relies on this)', (() => {
+  const store = createStore(createMemoryAdapter());
+  const st = store.load();
+  return st && typeof st.then !== 'function' && st.listings.length === 10;
+})());
+
+console.log('== Supabase adapter: row mapping ==');
+check('listing round-trips through a row (all 10)', (() => {
+  const byName = { Equinix: 'uuid-eq', Cologix: 'uuid-co', eStruxture: 'uuid-es', Flexential: 'uuid-fl', 'NorthStack Compute': 'uuid-ns' };
+  const byId = { 'uuid-eq': 'Equinix', 'uuid-co': 'Cologix', 'uuid-es': 'eStruxture', 'uuid-fl': 'Flexential', 'uuid-ns': 'NorthStack Compute' };
+  return seedListings().every((l) => {
+    const row = listingToRow(l, byName);
+    const back = rowToListing(row, byId);
+    return back.id === l.id && back.provider === l.provider && back.priceCents === l.priceCents
+      && back.available === l.available && back.windowStart === l.windowStart && back.paused === l.paused;
+  });
+})());
+check('listingToRow rejects non-integer money', (() => {
+  try { listingToRow({ ...seedListings()[0], priceCents: 240.5 }, { Equinix: 'x' }); return false; }
+  catch { return true; }
+})());
+check('provider row never carries a verified boolean', (() => {
+  const row = providerToRow(seedProviders()[0]);
+  return !('verified' in row) && !('is_verified' in row) && row.benchmark_score === 98;
+})());
+check('provider round-trips (eStruxture stays unverified)', (() => {
+  const p = seedProviders()[2]; // eStruxture: no benchmark
+  const row = providerToRow(p);
+  const back = rowToProvider(row, uptimeRowsFor('uuid-es', p.uptimeHistory, '2026-12-04'), reviewsFor('uuid-es', p.reviews));
+  return back.name === 'eStruxture' && back.benchmarkScore === null && isProviderVerified(back) === false
+    && back.uptimeHistory.length === 30 && back.reviews.length === 2;
+})());
+check('uptime rows cover 30 days ending today', (() => {
+  const rows = uptimeRowsFor('uuid-eq', seedProviders()[0].uptimeHistory, '2026-12-04');
+  return rows.length === 30 && rows[0].day === '2026-11-05' && rows[29].day === '2026-12-04';
+})());
+check('uptimeHistoryFromRows pads a short history to 30', (() => {
+  const h = uptimeHistoryFromRows([{ day: '2026-12-04', uptime_pct: 99.5 }, { day: '2026-12-03', uptime_pct: 99.0 }]);
+  return h.length === 30 && h[29] === 99.5 && h[28] === 99.0;
+})());
+
+console.log('== Supabase adapter: load/save against a stubbed PostgREST ==');
+// Minimal in-memory PostgREST stub: GETs serve canned rows, POSTs record
+// calls and echo rows with ids. No network, no project needed.
+function postgrestStub({ listings = [], providers = [], uptime = [], reviews = [] } = {}) {
+  const calls = [];
+  const idFor = (name) => `uuid-${name.replace(/[^a-z]/gi, '').toLowerCase()}`;
+  const fetchImpl = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    const path = String(url).split('/rest/v1/')[1] || '';
+    const table = path.split('?')[0];
+    calls.push({ method, table, url: String(url), body: opts.body ? JSON.parse(opts.body) : undefined, prefer: opts.headers?.Prefer });
+    if (method === 'GET') {
+      const rows = { listings, providers, provider_uptime: uptime, reviews }[table] || [];
+      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(rows)), text: async () => '' };
+    }
+    if (method === 'POST') {
+      const body = opts.body ? JSON.parse(opts.body) : [];
+      const returning = (opts.headers?.Prefer || '').includes('return=representation');
+      if (returning) {
+        return { ok: true, status: 201, json: async () => body.map((r) => ({ ...r, id: r.id || idFor(r.name || 'x') })), text: async () => '' };
+      }
+      return { ok: true, status: 204, json: async () => null, text: async () => '' };
+    }
+    if (method === 'DELETE') return { ok: true, status: 204, json: async () => null, text: async () => '' };
+    return { ok: false, status: 405, json: async () => ({}), text: async () => 'method not allowed' };
+  };
+  return { fetchImpl, calls, idFor };
+}
+check('adapter first sync seeds the catalogue (empty DB)', await (async () => {
+  const stub = postgrestStub();
+  const adapter = createSupabaseAdapter('https://x.supabase.co', 'anon-key', { fetchImpl: stub.fetchImpl, mirror: createMemoryMirror() });
+  const st = await adapter.load();
+  const postedProviders = stub.calls.find((c) => c.method === 'POST' && c.table === 'providers');
+  const postedListings = stub.calls.find((c) => c.method === 'POST' && c.table === 'listings');
+  return st.listings.length === 10 && st.providers.length === 5
+    && postedProviders && postedProviders.body.length === 5
+    && postedListings && postedListings.body.length === 10
+    && postedListings.body.every((r) => Number.isInteger(r.price_cents) && r.id.startsWith('L'))
+    && !('verified' in (postedProviders.body[0] || {}))
+    && st.reservations.length === 0 && st.seq === 1;
+})());
+check('adapter load with existing rows does NOT re-seed', await (async () => {
+  const providers = seedProviders();
+  const byName = {};
+  for (const p of providers) byName[p.name] = `uuid-${p.name}`;
+  const rows = {
+    listings: seedListings().map((l) => listingToRow(l, byName)),
+    providers: providers.map((p) => ({ ...providerToRow(p), id: byName[p.name] })),
+    uptime: providers.flatMap((p) => uptimeRowsFor(byName[p.name], p.uptimeHistory, '2026-12-04')),
+    reviews: providers.flatMap((p) => reviewsFor(byName[p.name], p.reviews)),
+  };
+  const stub = postgrestStub(rows);
+  const adapter = createSupabaseAdapter('https://x.supabase.co', 'anon-key', { fetchImpl: stub.fetchImpl, mirror: createMemoryMirror() });
+  const st = await adapter.load();
+  const posts = stub.calls.filter((c) => c.method === 'POST');
+  return st.listings.length === 10 && st.providers.length === 5 && posts.length === 0
+    && st.providers.find((p) => p.name === 'eStruxture' && isProviderVerified(p) === false);
+})());
+check('adapter save upserts listings (on_conflict=id) + mirrors bookings locally', await (async () => {
+  const stub = postgrestStub();
+  const mirror = createMemoryMirror();
+  const adapter = createSupabaseAdapter('https://x.supabase.co', 'anon-key', { fetchImpl: stub.fetchImpl, mirror });
+  const st = seedState();
+  createReservation(st, 'L2', 2, 10, TODAY);
+  await adapter.save(st);
+  const upsert = stub.calls.find((c) => c.method === 'POST' && c.table === 'listings');
+  const m = mirror.load();
+  return upsert && String(upsert.url).includes('on_conflict=id')
+    && upsert.body.every((r) => Number.isInteger(r.price_cents))
+    && m && m.reservations.length === 1 && m.reservations[0].id === 'R0001' && m.seq === 2;
+})());
+check('adapter clear deletes catalogue rows + mirror', await (async () => {
+  const rows = { listings: [{ id: 'L1' }], providers: [{ id: 'uuid-eq', name: 'Equinix' }], uptime: [], reviews: [] };
+  const stub = postgrestStub(rows);
+  const mirror = createMemoryMirror();
+  mirror.save({ reservations: [{ id: 'R0001' }], escrowLedger: [], seq: 2, lastLiveTick: null });
+  const adapter = createSupabaseAdapter('https://x.supabase.co', 'anon-key', { fetchImpl: stub.fetchImpl, mirror });
+  await adapter.clear();
+  const dels = stub.calls.filter((c) => c.method === 'DELETE');
+  return dels.length === 2 && dels[0].table === 'listings' && dels[1].table === 'providers' && mirror.load() === null;
+})());
+
+console.log('== escrow: ledger append-only + PaymentIntent id ==');
+check('hold records the PaymentIntent id on entry + reservation', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  const h = createEscrowHold(s, r.id, { paymentIntentId: 'pi_test_123' });
+  return h.ok && h.entry.paymentIntentId === 'pi_test_123' && r.paymentIntentId === 'pi_test_123';
+})());
+check('double release is refused', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  createEscrowHold(s, r.id);
+  transitionReservation(s, r.id, 'confirmed');
+  transitionReservation(s, r.id, 'active');
+  transitionReservation(s, r.id, 'completed');
+  releaseEscrow(s, r.id);
+  return releaseEscrow(s, r.id).error !== undefined && s.escrowLedger.length === 2;
+})());
+check('hold after release is refused', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  createEscrowHold(s, r.id);
+  transitionReservation(s, r.id, 'confirmed');
+  transitionReservation(s, r.id, 'active');
+  transitionReservation(s, r.id, 'completed');
+  releaseEscrow(s, r.id);
+  return createEscrowHold(s, r.id).error !== undefined && s.escrowLedger.length === 2;
+})());
+check('a failed transition never appends to the ledger', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  createEscrowHold(s, r.id);
+  const before = s.escrowLedger.length;
+  releaseEscrow(s, r.id); // still pending: not completed yet
+  refundEscrow(s, r.id); // still pending: not cancelled yet
+  return s.escrowLedger.length === before && r.paymentStatus === 'held';
+})());
+check('ledger ids are sequential E0001, E0002', (() => {
+  const s = seedState();
+  s.paymentsConnected = true;
+  const r = createReservation(s, 'L1', 1, 24, TODAY).reservation;
+  const h = createEscrowHold(s, r.id);
+  transitionReservation(s, r.id, 'cancelled');
+  const f = refundEscrow(s, r.id);
+  return h.entry.id === 'E0001' && f.entry.id === 'E0002' && s.escrowLedger.length === 2;
+})());
+
+console.log('== Stripe routes: validation, signature, handlers ==');
+// Mock req/res for the CommonJS route handlers.
+function mockReq({ method = 'POST', headers = {}, body = null } = {}) {
+  const buf = body == null ? Buffer.alloc(0) : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  return {
+    method,
+    headers,
+    socket: { remoteAddress: '127.0.0.1' },
+    [Symbol.asyncIterator]: async function* () { yield buf; },
+  };
+}
+function mockRes() {
+  const res = { statusCode: null, body: null, headers: {} };
+  res.status = (c) => { res.statusCode = c; return res; };
+  res.json = (o) => { res.body = o; return res; };
+  res.setHeader = (k, v) => { res.headers[k] = v; return res; };
+  return res;
+}
+check('hold validation: missing bookingId rejected', stripeLib.validateHoldRequest({ amountCents: 100 }).error === 'bad_request');
+check('hold validation: zero / negative / float amount rejected',
+  stripeLib.validateHoldRequest({ bookingId: 'R0001', amountCents: 0 }).error === 'bad_request'
+  && stripeLib.validateHoldRequest({ bookingId: 'R0001', amountCents: -5 }).error === 'bad_request'
+  && stripeLib.validateHoldRequest({ bookingId: 'R0001', amountCents: 10.5 }).error === 'bad_request');
+check('hold validation: over-cap amount rejected',
+  stripeLib.validateHoldRequest({ bookingId: 'R0001', amountCents: stripeLib.MAX_HOLD_CENTS + 1 }).error === 'bad_request');
+check('hold validation: valid request passes', stripeLib.validateHoldRequest({ bookingId: 'R0001', amountCents: 22560 }).ok === true);
+check('hold idempotency key is stable per booking', stripeLib.holdIdempotencyKey('R0001') === stripeLib.holdIdempotencyKey('R0001')
+  && stripeLib.holdIdempotencyKey('R0001') !== stripeLib.holdIdempotencyKey('R0002'));
+check('webhook signature: valid signature verifies', (() => {
+  const secret = 'whsec_test';
+  const payload = JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' });
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${payload}`, 'utf-8').digest('hex');
+  return stripeLib.verifyStripeSignature(Buffer.from(payload), `t=${t},v1=${sig}`, secret) === true;
+})());
+check('webhook signature: tampered payload fails', (() => {
+  const secret = 'whsec_test';
+  const payload = JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' });
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${payload}`, 'utf-8').digest('hex');
+  return stripeLib.verifyStripeSignature(Buffer.from(payload + 'x'), `t=${t},v1=${sig}`, secret) === false;
+})());
+check('webhook signature: wrong secret fails', (() => {
+  const secret = 'whsec_test';
+  const payload = JSON.stringify({ id: 'evt_1' });
+  const t = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${payload}`, 'utf-8').digest('hex');
+  return stripeLib.verifyStripeSignature(Buffer.from(payload), `t=${t},v1=${sig}`, 'whsec_other') === false;
+})());
+check('webhook signature: stale timestamp (>5 min) fails', (() => {
+  const secret = 'whsec_test';
+  const payload = JSON.stringify({ id: 'evt_1' });
+  const t = Math.floor(Date.now() / 1000) - 600;
+  const sig = crypto.createHmac('sha256', secret).update(`${t}.${payload}`, 'utf-8').digest('hex');
+  return stripeLib.verifyStripeSignature(Buffer.from(payload), `t=${t},v1=${sig}`, secret) === false;
+})());
+check('event routing: the four events map to held/released/refunded', (() => {
+  const ev = (type) => ({ type, data: { object: { id: 'pi_1', metadata: { booking_id: 'R0001' } } } });
+  return stripeLib.routeStripeEvent(ev('payment_intent.amount_capturable_updated')).action === 'held'
+    && stripeLib.routeStripeEvent(ev('payment_intent.succeeded')).action === 'released'
+    && stripeLib.routeStripeEvent(ev('payment_intent.canceled')).action === 'refunded'
+    && stripeLib.routeStripeEvent(ev('charge.refunded')).action === 'refunded'
+    && stripeLib.routeStripeEvent(ev('invoice.paid')).action === null;
+})());
+check('create-hold without a Stripe key -> 503, no Stripe call', await (async () => {
+  const origKey = process.env.STRIPE_SECRET_KEY;
+  const origFetch = globalThis.fetch;
+  delete process.env.STRIPE_SECRET_KEY;
+  let called = false;
+  globalThis.fetch = async () => { called = true; throw new Error('must not call Stripe'); };
+  try {
+    const createHold = require('../api/create-hold.js');
+    const res = mockRes();
+    await createHold(mockReq({ body: { bookingId: 'R0001', amountCents: 22560 } }), res);
+    return res.statusCode === 503 && res.body.error === 'payments_not_connected' && called === false;
+  } finally {
+    if (origKey !== undefined) process.env.STRIPE_SECRET_KEY = origKey;
+    globalThis.fetch = origFetch;
+  }
+})());
+check('create-hold with a key calls Stripe with capture_method=manual', await (async () => {
+  const origKey = process.env.STRIPE_SECRET_KEY;
+  const origFetch = globalThis.fetch;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_123';
+  let seen = null;
+  globalThis.fetch = async (url, opts) => {
+    seen = { url, opts };
+    return { ok: true, status: 200, json: async () => ({ id: 'pi_test_1', client_secret: 'pi_test_1_secret_x', status: 'requires_payment_method' }) };
+  };
+  try {
+    const createHold = require('../api/create-hold.js');
+    const res = mockRes();
+    await createHold(mockReq({ body: { bookingId: 'R0001', amountCents: 22560 } }), res);
+    const params = new URLSearchParams(seen.opts.body);
+    return res.statusCode === 200 && res.body.paymentIntentId === 'pi_test_1' && res.body.clientSecret === 'pi_test_1_secret_x'
+      && String(seen.url).endsWith('/payment_intents')
+      && params.get('capture_method') === 'manual'
+      && params.get('amount') === '22560'
+      && params.get('currency') === 'cad'
+      && params.get('metadata[booking_id]') === 'R0001'
+      && seen.opts.headers['Idempotency-Key'] === stripeLib.holdIdempotencyKey('R0001');
+  } finally {
+    if (origKey !== undefined) process.env.STRIPE_SECRET_KEY = origKey; else delete process.env.STRIPE_SECRET_KEY;
+    globalThis.fetch = origFetch;
+  }
+})());
+check('release-hold captures, refund-hold cancels (Stripe paths)', await (async () => {
+  const origKey = process.env.STRIPE_SECRET_KEY;
+  const origFetch = globalThis.fetch;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_123';
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ id: 'pi_test_1', status: 'succeeded' }) };
+  };
+  try {
+    const releaseHold = require('../api/release-hold.js');
+    const refundHold = require('../api/refund-hold.js');
+    const r1 = mockRes();
+    await releaseHold(mockReq({ body: { paymentIntentId: 'pi_test_1', bookingId: 'R0001' } }), r1);
+    const r2 = mockRes();
+    await refundHold(mockReq({ body: { paymentIntentId: 'pi_test_1', bookingId: 'R0001' } }), r2);
+    return r1.statusCode === 200 && r2.statusCode === 200
+      && seen[0].endsWith('/payment_intents/pi_test_1/capture')
+      && seen[1].endsWith('/payment_intents/pi_test_1/cancel');
+  } finally {
+    if (origKey !== undefined) process.env.STRIPE_SECRET_KEY = origKey; else delete process.env.STRIPE_SECRET_KEY;
+    globalThis.fetch = origFetch;
+  }
+})());
+check('webhook without a secret -> 503', await (async () => {
+  const origSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  delete process.env.STRIPE_WEBHOOK_SECRET;
+  try {
+    const webhook = require('../api/stripe-webhook.js');
+    const res = mockRes();
+    await webhook(mockReq({ body: '{}', headers: {} }), res);
+    return res.statusCode === 503 && res.body.error === 'payments_not_connected';
+  } finally {
+    if (origSecret !== undefined) process.env.STRIPE_WEBHOOK_SECRET = origSecret;
+  }
+})());
+check('webhook with a valid signature -> 200 received + action held', await (async () => {
+  const origSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
+  try {
+    const event = { id: 'evt_1', type: 'payment_intent.amount_capturable_updated', data: { object: { id: 'pi_1', metadata: { booking_id: 'R0001' } } } };
+    const payload = JSON.stringify(event);
+    const t = Math.floor(Date.now() / 1000);
+    const sig = crypto.createHmac('sha256', 'whsec_test').update(`${t}.${payload}`, 'utf-8').digest('hex');
+    const webhook = require('../api/stripe-webhook.js');
+    const res = mockRes();
+    await webhook(mockReq({ body: payload, headers: { 'stripe-signature': `t=${t},v1=${sig}` } }), res);
+    return res.statusCode === 200 && res.body.received === true && res.body.action === 'held' && res.body.stored === false;
+  } finally {
+    if (origSecret !== undefined) process.env.STRIPE_WEBHOOK_SECRET = origSecret; else delete process.env.STRIPE_WEBHOOK_SECRET;
+  }
+})());
+check('webhook with a valid signature + service key stores the status in Supabase', await (async () => {
+  const orig = { wh: process.env.STRIPE_WEBHOOK_SECRET, url: process.env.SUPABASE_URL, svc: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  const origFetch = globalThis.fetch;
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
+  process.env.SUPABASE_URL = 'https://x.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key';
+  let patched = null;
+  globalThis.fetch = async (url, opts) => {
+    patched = { url: String(url), method: opts.method, body: JSON.parse(opts.body) };
+    return { ok: true, status: 204, json: async () => null, text: async () => '' };
+  };
+  try {
+    const event = { id: 'evt_2', type: 'payment_intent.succeeded', data: { object: { id: 'pi_1', metadata: { booking_id: 'R0001' } } } };
+    const payload = JSON.stringify(event);
+    const t = Math.floor(Date.now() / 1000);
+    const sig = crypto.createHmac('sha256', 'whsec_test').update(`${t}.${payload}`, 'utf-8').digest('hex');
+    const webhook = require('../api/stripe-webhook.js');
+    const res = mockRes();
+    await webhook(mockReq({ body: payload, headers: { 'stripe-signature': `t=${t},v1=${sig}` } }), res);
+    return res.statusCode === 200 && res.body.stored === true
+      && patched && patched.url.includes('/rest/v1/bookings?id=eq.R0001')
+      && patched.method === 'PATCH' && patched.body.payment_status === 'released';
+  } finally {
+    if (orig.wh !== undefined) process.env.STRIPE_WEBHOOK_SECRET = orig.wh; else delete process.env.STRIPE_WEBHOOK_SECRET;
+    if (orig.url !== undefined) process.env.SUPABASE_URL = orig.url; else delete process.env.SUPABASE_URL;
+    if (orig.svc !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = orig.svc; else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    globalThis.fetch = origFetch;
+  }
+})());
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

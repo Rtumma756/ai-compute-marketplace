@@ -2,9 +2,13 @@
 // Uploads large files with upload_file, inlines text files, then creates a
 // production deployment with create_deployment.
 // Usage: node scripts/deploy-vercel.mjs
-// Deploys ONLY the static site files (index.html, styles.css, app.js, lib.js,
-// store.js, vercel.json). Tests, docs, supabase schema and this script stay
-// in the repo and are not deployed.
+// Deploys the static site files (index.html, styles.css, app.js, lib.js,
+// store.js, vercel.json) PLUS the Supabase browser adapter
+// (adapters/supabase.js) and the serverless API routes (api/*.js —
+// /api/config, /api/create-hold, /api/release-hold, /api/refund-hold,
+// /api/stripe-webhook). Files under api/ become Vercel serverless
+// functions; everything else ships as static files. Tests, docs, the
+// supabase schema and this script stay in the repo and are not deployed.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -15,8 +19,13 @@ const TEAM_ID = "team_RioNrdga3Q1JDQxnbYBPW1HM";
 const PROJECT_ID = "prj_XEydb13AmePeU0DY54gadQp2Tq4S";
 const VERCEL_CLI = "/opt/hatch/bin/vercel";
 
-// Explicit allow-list: only the static site ships.
-const DEPLOY_FILES = ["index.html", "styles.css", "app.js", "lib.js", "store.js", "vercel.json"];
+// Explicit allow-list: only these files ship.
+const DEPLOY_FILES = [
+  "index.html", "styles.css", "app.js", "lib.js", "store.js", "vercel.json",
+  "adapters/supabase.js",
+  "api/_lib.js", "api/stripe-lib.js", "api/config.js",
+  "api/create-hold.js", "api/release-hold.js", "api/refund-hold.js", "api/stripe-webhook.js",
+];
 const INLINE_LIMIT = 32 * 1024;
 
 function callTool(name, args) {

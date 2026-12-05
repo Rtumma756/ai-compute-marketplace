@@ -1,9 +1,12 @@
 # Activating the real backend (Supabase)
 
-Status: **NOT done.** No Supabase project exists, no account was created,
-no data leaves the browser. The app runs 100% on `localStorage` until every
-step below is finished. Do these in order — each one is a decision only the
-user (Rakesh) can make, because it creates an account in his name.
+Status: **CODE BUILT + DEPLOYED — NOT ACTIVATED.** The adapter
+(`adapters/supabase.js`), the config endpoint (`api/config.js`) and the
+async store wiring are live. No Supabase project exists, no account was
+created, no keys are set, so no data leaves the browser: the app runs
+100% on `localStorage` until every step below is finished. Do these in
+order — each one is a decision only the user (Rakesh) can make, because
+it creates an account in his name.
 
 ## Step 1 — Create the Supabase project (user)
 
@@ -29,21 +32,42 @@ user (Rakesh) can make, because it creates an account in his name.
    browser bundle. For the pilot the anon key is enough for reads; writes go
    through the adapter with Row Level Security (see the schema policies).
 
-## Step 4 — Point the app at Supabase (agent)
+## Step 4 — Point the app at Supabase (agent, after steps 1–3)
 
-1. Create `adapters/supabase.js` implementing the adapter interface in
-   `docs/DATA-LAYER.md` (`load` / `save` / `clear`) against the tables in
-   `supabase/schema.sql`. Keep money in integer cents; keep verification
-   derived (`isProviderVerified`); keep `paymentsConnected` false.
-2. In `store.js`: `import { createSupabaseAdapter } from './adapters/supabase.js'`
-   and build the store with it instead of `createLocalStorageAdapter()`.
-3. First sync: on first load with an empty database, the adapter writes the
-   seed listings + providers from `lib.js` (same ids `L1`–`L10`, same prices)
-   so the demo data survives the move.
-4. Deploy via `node scripts/deploy-vercel.mjs` (same as today).
-5. Verify live: listings load from Supabase (not localStorage), a booking
-   creates a row in `bookings`, reset still restores the seed — then run the
-   full regression suite + the headless check before calling it done.
+The code is already built and deployed — this step is only the env vars:
+
+1. Set the Vercel environment variables (Production) on the
+   `ai-compute-marketplace` project — never in the repo, never in chat:
+   - `SUPABASE_URL` (the Project URL from step 3)
+   - `SUPABASE_ANON_KEY` (the anon public key from step 3)
+2. Redeploy via `node scripts/deploy-vercel.mjs` (same as today) so the
+   new deployment picks the variables up.
+3. How it works: on boot the app fetches `/api/config`, which returns the
+   URL + anon key. `store.js` (`createAppStore`) builds the store with
+   `createSupabaseAdapter(url, anonKey)` from `adapters/supabase.js`
+   instead of `createLocalStorageAdapter()`. With the vars unset the app
+   keeps working exactly as today on localStorage — no errors, no
+   behaviour change. If the backend is unreachable, the store falls back
+   to localStorage for the session and says so in a toast.
+4. First sync: on first load with an empty database, the adapter writes
+   the seed listings + providers from `lib.js` (same ids `L1`–`L10`, same
+   prices) so the demo data survives the move. Money stays integer cents;
+   verification stays derived (`isProviderVerified` — no `verified`
+   boolean is ever written); `paymentsConnected` stays false.
+5. Verify live: listings load from Supabase (not localStorage), reset
+   still restores the seed — then run the full regression suite + the
+   headless check before calling it done.
+
+**Pilot boundary — read before expecting full persistence:** the
+schema's Row Level Security lets the anon key SELECT the catalogue
+(listings, providers, uptime, reviews) but denies it ALL access to
+`bookings` and `payments`. So with the anon key only, the catalogue is
+shared across devices, but bookings, the escrow ledger and the
+reservation sequence stay in a localStorage mirror on each device until
+Supabase Auth lands (step 5). A booking does NOT create a row in
+`bookings` yet — that needs Auth. The store interface is unchanged, so
+moving those tables server-side is a one-line change once auth exists.
+Never weaken the RLS policies to get around this.
 
 ## Step 5 — Auth (later, before any real money or multi-user use)
 

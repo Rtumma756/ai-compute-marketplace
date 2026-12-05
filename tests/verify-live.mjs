@@ -41,6 +41,16 @@ function serve() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const urlPath = decodeURIComponent(req.url.split('?')[0]);
+      // Local stand-in for the serverless config endpoint: no keys are
+      // set anywhere in the local run, so the app must take the
+      // localStorage path — the same JSON the live route returns with no
+      // env vars. (Without this the boot probe 404s and the browser logs
+      // a console error for the failed load.)
+      if (urlPath === '/api/config') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ supabase: null, stripePublishableKey: null, paymentsConnected: false }));
+        return;
+      }
       let file = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
       if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
         res.writeHead(404); res.end('not found'); return;
@@ -307,6 +317,39 @@ try {
   check('9a reset clears the bookings badge', (await page.locator('#bookingsBadge').isVisible()) === false);
   check('9b reset restores 10 listings', (await page.locator('#listings .card').count()) === 10);
   check('9c match results cleared by reset', (await page.locator('#matchResults .match-card').count()) === 0);
+
+  // ---- 12. Backend wiring (LIVE only: the local static server has no functions) ----
+  // Runs here, before section 10 closes the first browser. The checks run
+  // on a SEPARATE page in the same context (no console listeners on it):
+  // the Stripe routes deliberately answer 503 with no keys set, and Chrome
+  // logs each 503 fetch as a console error — those expected 503s must not
+  // pollute check 11's "no errors" record for the main page.
+  // With no keys set in Vercel, /api/config must report "no backend" and
+  // every Stripe route must refuse with 503 payments_not_connected — the
+  // app keeps working on localStorage and no money can move.
+  if (LIVE) {
+    const apiPage = await ctx.newPage();
+    await apiPage.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const apiFetch = (path, opts) => apiPage.evaluate(async ({ path, opts }) => {
+      const r = await fetch(path, opts);
+      const text = await r.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* non-JSON body */ }
+      return { status: r.status, json, text: text.slice(0, 200) };
+    }, { path, opts });
+    const cfg = await apiFetch('/api/config');
+    check('12a /api/config reports no Supabase backend', cfg.status === 200 && cfg.json && cfg.json.supabase === null, JSON.stringify(cfg.json));
+    check('12b /api/config reports payments not connected', cfg.json && cfg.json.paymentsConnected === false && cfg.json.stripePublishableKey === null);
+    const hold = await apiFetch('/api/create-hold', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bookingId: 'R0001', amountCents: 22560 }) });
+    check('12c /api/create-hold without keys -> 503 payments_not_connected', hold.status === 503 && hold.json && hold.json.error === 'payments_not_connected', `status=${hold.status} ${hold.text}`);
+    const rel = await apiFetch('/api/release-hold', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentIntentId: 'pi_test_1', bookingId: 'R0001' }) });
+    check('12d /api/release-hold without keys -> 503', rel.status === 503 && rel.json && rel.json.error === 'payments_not_connected');
+    const ref = await apiFetch('/api/refund-hold', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentIntentId: 'pi_test_1', bookingId: 'R0001' }) });
+    check('12e /api/refund-hold without keys -> 503', ref.status === 503 && ref.json && ref.json.error === 'payments_not_connected');
+    const hook = await apiFetch('/api/stripe-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    check('12f /api/stripe-webhook without a secret -> 503', hook.status === 503 && hook.json && hook.json.error === 'payments_not_connected');
+    await apiPage.close();
+  }
 
   // ---- 10. Desktop 1280px — fresh browser, not a second context ----
   // A second context in the same browser instance flakes the proxy tunnel
