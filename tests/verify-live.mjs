@@ -4,7 +4,9 @@
 // Serves the repo dir over http for local runs; live https runs go through
 // the VM egress proxy via HCM's proxy-relay (same pattern as hcm-verify.js).
 // Timezone America/Toronto so seed dates read correctly.
-// Covers: v1 flows (browse/filter/book/confirm/start/complete/reset) plus
+// Covers: the landing page at / (section 0: hero, proof figures computed
+// from the seed, 3 steps, feature cards, free note, CTA reaching the app),
+// v1 flows (browse/filter/book/confirm/start/complete/reset) plus
 // 2.0 (matching, verification, calendar, tick, escrow-not-connected) plus
 // the Dec 5 benchmark round (section 13: live-derived demo strip, uptime
 // bars + axis, no clipped labels at 390px, sheet slide + tab fade).
@@ -28,6 +30,7 @@ const RELAY_PORT = 3129;
 const PORT = 3133;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = (process.env.BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const APP_URL = `${BASE}/app.html`; // the app itself; BASE (/) is the landing page
 const LIVE = Boolean(process.env.BASE_URL);
 
 let passed = 0, failed = 0;
@@ -110,8 +113,29 @@ try {
   page.on('pageerror', (e) => errors.push('pageerror: ' + String(e).slice(0, 300)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 300)); });
 
+  // ---- 0. Landing page (root URL) — hero front door, app one click away ----
   await page.goto(BASE, { waitUntil: 'networkidle' });
+  check('0a hero headline says what the app does', (await page.locator('.land-hero h1').innerText()).includes('Spare GPUs'));
+  const heroCta = page.locator('.land-hero .land-ctas .btn').first();
+  check('0b hero CTA links to the app (app.html)', (await heroCta.getAttribute('href')) === 'app.html');
+  // Proof figures are computed from the seed catalogue in lib.js — the
+  // same data the app lists — never hard-coded showcase numbers.
+  check('0c proof strip shows 10 listings', (await page.locator('#proofListings').innerText()) === '10');
+  check('0d proof strip shows 268 GPUs', (await page.locator('#proofGpus').innerText()) === '268');
+  check('0e proof strip shows cheapest H100 $2.25/GPU-hr', (await page.locator('#proofH100').innerText()) === '$2.25/GPU-hr');
+  check('0f how-it-works has 3 steps', (await page.locator('.land-step').count()) === 3);
+  check('0g 4 feature cards', (await page.locator('.land-feature').count()) === 4);
+  check('0h free note present', (await page.locator('.land-free').innerText()).toLowerCase().includes('free'));
+  const closeCta = page.locator('.land-close .btn');
+  check('0i closing CTA links to the app', (await closeCta.getAttribute('href')) === 'app.html');
+  const landOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check('0j no horizontal overflow on the landing page at 390px', landOverflow <= 1, `overflow=${landOverflow}px`);
+  check('0k hero animates in (fade/slide)', (await page.locator('.land-hero').evaluate((el) => getComputedStyle(el).animationName)) === 'landIn');
+  // The CTA must actually reach the app.
+  await heroCta.click();
   await page.waitForSelector('#listings .card', { timeout: 15000 });
+  check('0l hero CTA opens the app (listings render)', (await page.locator('#listings .card').count()) === 10);
+
   const today = await page.evaluate(() => new Date().toISOString().slice(0, 10));
   const dPlus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
@@ -457,6 +481,10 @@ try {
   pg2.on('pageerror', (e) => errors.push('desktop pageerror: ' + String(e).slice(0, 200)));
   pg2.on('console', (m) => { if (m.type() === 'error') errors.push('desktop console: ' + m.text().slice(0, 200)); });
   await pg2.goto(BASE, { waitUntil: 'networkidle', timeout: 60000 });
+  check('10a landing page: hero renders at 1280px', (await pg2.locator('.land-hero h1').innerText()).includes('Spare GPUs'));
+  const overflowHero2 = await pg2.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check('10a2 no horizontal overflow on the landing page at 1280px', overflowHero2 <= 1, `overflow=${overflowHero2}px`);
+  await pg2.goto(APP_URL, { waitUntil: 'networkidle', timeout: 60000 });
   await pg2.waitForSelector('#listings .card', { timeout: 15000 });
   const overflow2 = await pg2.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check('10a no horizontal overflow at 1280px', overflow2 <= 1, `overflow=${overflow2}px`);

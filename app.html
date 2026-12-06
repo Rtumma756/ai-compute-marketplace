@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ComputeGrid — AI Compute Marketplace</title>
+<meta name="description" content="Spare GPU capacity from local data centres. Find it, book it, track it.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div>
+      <div class="logo">⚡ Compute<span>Grid</span></div>
+      <div class="tagline">Spare GPUs from local data centres</div>
+    </div>
+    <button class="link-btn" id="resetDemo">Reset demo</button>
+  </header>
+
+  <!-- 3-step flow -->
+  <section class="stepper" id="stepper" aria-label="How it works">
+    <div class="steps-track" id="stepsTrack">
+      <div class="step step-1">
+        <div class="step-art">🔍</div>
+        <div class="step-kicker">Step 1 · Find capacity</div>
+        <h2>Find capacity</h2>
+        <p>Spare GPUs from Toronto-area data centres — H100, A100, L40S and more, priced per GPU-hour.</p>
+      </div>
+      <div class="step step-2">
+        <div class="step-art">⚡</div>
+        <div class="step-kicker">Step 2 · Book it</div>
+        <h2>Book it</h2>
+        <p>Pick your GPUs and hours. Reserve in seconds — no payment in v1, the provider confirms.</p>
+      </div>
+      <div class="step step-3">
+        <div class="step-art">📈</div>
+        <div class="step-kicker">Step 3 · Track usage</div>
+        <h2>Track usage</h2>
+        <p>Watch reservations move pending → confirmed → active, with live usage and spend.</p>
+      </div>
+    </div>
+    <div class="step-nav">
+      <button class="nav-btn" id="prevStep">← Back</button>
+      <div class="dots">
+        <button class="dot on" data-i="0" aria-label="Step 1"></button>
+        <button class="dot" data-i="1" aria-label="Step 2"></button>
+        <button class="dot" data-i="2" aria-label="Step 3"></button>
+      </div>
+      <button class="nav-btn primary" id="nextStep">Next →</button>
+    </div>
+    <p style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:6px">Swipe the card to move between steps</p>
+  </section>
+
+  <!-- how it works sample -->
+  <section class="demo" aria-label="See how it works">
+    <h3>See how it works <span class="demo-tag">Example</span></h3>
+    <div class="demo-screen" id="demoScreen"></div>
+    <div class="demo-caption" id="demoCaption"></div>
+  </section>
+
+  <!-- tabs -->
+  <nav class="tabs" aria-label="Sections">
+    <button class="tab on" data-tab="find">Find capacity</button>
+    <button class="tab" data-tab="bookings">My bookings<span class="badge" id="bookingsBadge" style="display:none"></span></button>
+    <button class="tab" data-tab="provider">Provider</button>
+  </nav>
+
+  <!-- FIND -->
+  <section id="findView">
+    <div class="match card" id="matchPanel">
+      <h3>🎯 Find compute for my job</h3>
+      <p class="fineprint">Tell us the job — every listing gets a transparent score, so you can see <i>why</i> it ranks where it does.</p>
+      <div class="filter-row">
+        <label>Model
+          <select id="jobModel">
+            <option value="">Custom size</option>
+            <option value="16">Llama 3 8B — 16 GB</option>
+            <option value="14">Mistral 7B — 14 GB</option>
+            <option value="65">Qwen 2.5 32B — 65 GB</option>
+            <option value="140">Llama 3 70B — 140 GB</option>
+            <option value="134">DeepSeek-V2 67B — 134 GB</option>
+          </select>
+        </label>
+        <label>Model size (GB)
+          <input id="jobSize" type="number" min="1" max="500" value="70" inputmode="numeric">
+        </label>
+      </div>
+      <div class="filter-row">
+        <label>GPUs
+          <input id="jobGpus" type="number" min="1" max="64" value="4" inputmode="numeric">
+        </label>
+        <label>Hours
+          <input id="jobHours" type="number" min="1" max="720" value="24" inputmode="numeric">
+        </label>
+        <label>Budget ($)
+          <input id="jobBudget" type="number" min="1" value="250" inputmode="numeric">
+        </label>
+      </div>
+      <div class="filter-row">
+        <label>GPU type
+          <select id="jobGpu">
+            <option value="">Any GPU</option>
+            <option>H100 80GB</option><option>H200</option><option>A100 80GB</option>
+            <option>A100 40GB</option><option>L40S</option><option>RTX 4090</option><option>A10</option>
+          </select>
+        </label>
+      </div>
+      <button class="btn wide" id="runMatch" style="margin-top:10px">Rank offers for my job</button>
+      <div id="matchResults"></div>
+    </div>
+    <div class="filters">
+      <input type="search" id="searchInput" placeholder="Search GPU, provider, area… e.g. H100" aria-label="Search listings">
+      <div class="chips" id="gpuChips"></div>
+      <div class="filter-row">
+        <label>Region
+          <select id="regionSelect">
+            <option value="">All regions</option>
+            <option>Toronto Downtown</option><option>North York</option>
+            <option>Mississauga</option><option>Scarborough</option>
+            <option>Markham</option><option>Vaughan</option>
+          </select>
+        </label>
+        <label>Max price
+          <select id="priceSelect">
+            <option value="">Any price</option>
+            <option value="60">≤ $0.60 /GPU-hr</option>
+            <option value="100">≤ $1.00 /GPU-hr</option>
+            <option value="160">≤ $1.60 /GPU-hr</option>
+            <option value="250">≤ $2.50 /GPU-hr</option>
+          </select>
+        </label>
+      </div>
+      <div class="filter-row">
+        <label>Min GPUs free
+          <select id="minGpus">
+            <option value="">Any</option>
+            <option value="4">4+</option><option value="8">8+</option>
+            <option value="16">16+</option><option value="32">32+</option>
+          </select>
+        </label>
+        <label>Sort by
+          <select id="sortSelect">
+            <option value="price-asc">Price: low → high</option>
+            <option value="price-desc">Price: high → low</option>
+            <option value="avail-desc">Most GPUs free</option>
+            <option value="uptime-desc">Best uptime</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="results-count" id="resultsCount"></div>
+    <div class="live-line" id="liveLine">● Live availability — <b>simulated demo data</b> · updated just now</div>
+    <div id="listings"></div>
+  </section>
+
+  <!-- BOOKINGS -->
+  <section id="bookingsView" style="display:none">
+    <div id="bookingsList"></div>
+  </section>
+
+  <!-- PROVIDER -->
+  <section id="providerView" style="display:none">
+    <div class="prov-head"><h2>Provider — NorthStack Compute</h2></div>
+    <p class="prov-note">Demo: you manage incoming reservations for <b>every</b> provider — confirm and start any booking here.</p>
+    <div class="stat-strip" id="provStats"></div>
+    <h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:4px 0 8px">My listings</h3>
+    <div id="myListings"></div>
+    <h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:14px 0 8px">Incoming reservations — all providers</h3>
+    <div id="incomingList"></div>
+    <h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:18px 0 8px">Provider verification</h3>
+    <p class="prov-note">A provider shows <b>Verified</b> only when a benchmark score exists, a health check has actually run, and there are 7+ days of uptime history and 5+ reviews. Anything short of that is labelled pending — never faked.</p>
+    <div id="providerVerification"></div>
+    <h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:18px 0 8px">Payments &amp; escrow</h3>
+    <div id="escrowSection"></div>
+  </section>
+
+  <footer>
+    Demo v2 — all data lives in your browser. Live GPU counts are <b>simulated demo data</b>.<br>
+    No real payment — Stripe is not connected. Reservations are requests; providers confirm them in the Provider tab.
+  </footer>
+</div>
+
+<!-- booking sheet -->
+<div class="sheet-backdrop" id="sheetBackdrop"></div>
+<div class="sheet" id="bookingSheet" role="dialog" aria-label="Reserve capacity">
+  <div id="sheetBody"></div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

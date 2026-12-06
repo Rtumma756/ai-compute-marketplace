@@ -15,7 +15,7 @@ A marketplace for distributing AI compute capacity available from local data cen
 
 ## Stack
 
-- Static site: `index.html` + `styles.css` + `app.js` (ES module) + `lib.js` (pure logic, shared with tests). No build step, no backend, no sign-in.
+- Static site: `index.html` (landing page — hero front door) + `app.html` (the app itself) + `styles.css` + `app.js` (ES module) + `lib.js` (pure logic, shared with tests). No build step, no backend, no sign-in. The landing page's proof figures (listings, GPUs, cheapest H100) are computed at load from the same seed catalogue the app lists — never hard-coded.
 - All data in the browser (`localStorage`, key `acm_state_v1`). Seeded with 10 realistic Toronto-area listings (268 GPUs). "Reset demo" restores the seed.
 - Money is integer cents everywhere — pricing math is exact.
 
